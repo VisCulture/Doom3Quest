@@ -84,6 +84,7 @@
 					set			"vr_controls_settings::visible" 		"0";
 					set			"vr_advanced_settings::visible" 		"0";
 					set			"vr_cheats::visible" 		"0";
+					set			"vr_help::visible" 		"0";
 				}
 			}
 
@@ -108,6 +109,7 @@
 					set			"vr_controls_settings::visible" 		"0";
 					set			"vr_advanced_settings::visible" 		"0";
 					set			"vr_cheats::visible" 		"0";
+					set			"vr_help::visible" 		"0";
 				}
 			}
 			
@@ -132,6 +134,7 @@
 					set			"vr_controls_settings::visible" 		"0";
 					set			"vr_advanced_settings::visible" 		"0";
 					set			"vr_cheats::visible" 		"0";
+					set			"vr_help::visible" 		"0";
 				}
 			}
 			
@@ -156,6 +159,7 @@
 					set			"vr_controls_settings::visible" 		"1";
 					set			"vr_advanced_settings::visible" 		"0";
 					set			"vr_cheats::visible" 		"0";
+					set			"vr_help::visible" 		"0";
 				}
 			}
 
@@ -180,11 +184,37 @@
 					set			"vr_controls_settings::visible" 		"0";
 					set			"vr_advanced_settings::visible" 		"1";
 					set			"vr_cheats::visible" 		"0";
+					set			"vr_help::visible" 		"0";
+				}
+			}
+
+			windowDef vr_help_title {
+				rect		8, 144, 104, 20
+				text		"Help"
+				textscale	0.25
+				forecolor 	0.6, 0.8, 0.8, 1.0
+				visible		1
+
+				onMouseEnter {
+					transition	"forecolor" "0.6 0.8 0.8 1.0" "1.0 1.0 1.0 1.0" "100";
+				}
+				onMouseExit {
+					transition	"forecolor" "1.0 1.0 1.0 1.0" "0.6 0.8 0.8 1.0" "200";
+				}
+				onAction {
+					set			"cmd" "play guisounds_menuclickup";
+					set			"vr_general_settings::visible" 		"0";
+					set			"vr_performance_settings::visible"		"0";
+					set			"vr_hud_settings::visible" 		"0";
+					set			"vr_controls_settings::visible" 		"0";
+					set			"vr_advanced_settings::visible" 		"0";
+					set			"vr_cheats::visible" 		"0";
+					set			"vr_help::visible" 		"1";
 				}
 			}
 
 			windowDef vr_cheats_title {
-				rect		8, 144, 104, 20
+				rect		8, 168, 104, 20
 				text		"Cheats"
 				textscale	0.25
 				forecolor 	0.0, 0.0, 0.0, 0.0
@@ -198,6 +228,7 @@
 					set			"vr_controls_settings::visible" 		"0";
 					set			"vr_advanced_settings::visible" 		"0";
 					set			"vr_cheats::visible" 		"1";
+					set			"vr_help::visible" 		"0";
 					transition	"forecolor" "1.0 1.0 1.0 1.0" "0.0 0.0 0.0 0.0" "500";
 				}
 			}
@@ -265,14 +296,14 @@
 				}
 				windowDef vr_name {
 					rect		1, -1, 120, 20
-					text		"Laser Sight"
+					text		"Weapon Sight"
 					textscale   0.2
 				}
 				choiceDef vr_choice {
-					rect		121, -1, 120, 20
+					rect		121, -1, 200, 20
 					cvar		"vr_weaponSight"
-					choices		"Off;On"
-					values		"0;1"
+					choices		"Off;Red Dot;Circle Dot;Crosshair;Laser + Dot"
+					values		"0;1;2;3;4"
 					choiceType	1
 					textscale   0.2
 					forecolor   0.6, 0.8, 0.8, 1
@@ -2022,6 +2053,44 @@
 					forecolor   0.6, 0.8, 0.8, 1
 				}
 			}
+
+			// Movement: teleport (comfort) or smooth thumbstick locomotion
+			windowDef vr_controls_movement {
+				rect		0, 132, 400, 20
+
+				windowDef vr_background_L {
+					rect     	0, 0, 8, 16
+					background  "gui/mainmenu/select_edge"
+					matcolor 	0, 0, 0, 1
+					noevents 	1
+				}
+				windowDef vr_background_M {
+					rect     	8, 0, 304, 16
+					background  "gui/mainmenu/select_border"
+					matcolor 	0, 0, 0, 1
+					noevents 	1
+				}
+				windowDef vr_background_R {
+					rect     	312, 0, 8, 16
+					background  "gui/mainmenu/select_angle"
+					matcolor 	0, 0, 0, 1
+					noevents 	1
+				}
+				windowDef vr_name {
+					rect		1, -1, 120, 20
+					text		"Teleport"
+					textscale   0.2
+				}
+				choiceDef vr_choice {
+					rect		121, -1, 120, 20
+					cvar		"vr_movementMode"
+					choices		"On;Off"
+					values		"1;0"
+					choiceType	1
+					textscale   0.2
+					forecolor   0.6, 0.8, 0.8, 1
+				}
+			}
 		}
 
 		windowDef vr_advanced_settings {
@@ -2350,6 +2419,149 @@
 					textscale   0.2
 					forecolor   0.6, 0.8, 0.8, 1
 				}
+			}
+		}
+
+
+//=====================================================
+// Controls help
+
+		windowDef vr_help {
+			rect		120, 20, 520, 460
+			visible		0
+
+			windowDef vr_help_line0 {
+				rect		0, 0, 510, 16
+				text		"CONTROLS  (right-handed; swapped if Dominant Hand = Left)"
+				textscale	0.2
+				forecolor	1, 1, 1, 1
+				noevents	1
+			}
+			windowDef vr_help_line1 {
+				rect		0, 24, 510, 16
+				text		"Moving - Teleport On"
+				textscale	0.2
+				forecolor	1, 1, 1, 1
+				noevents	1
+			}
+			windowDef vr_help_line2 {
+				rect		0, 42, 510, 16
+				text		"Left stick forward, then let go: teleport (aim the arc with your left hand)"
+				textscale	0.17
+				forecolor	0.6, 0.8, 0.8, 1
+				noevents	1
+			}
+			windowDef vr_help_line3 {
+				rect		0, 58, 510, 16
+				text		"Left stick back while aiming: cancel teleport"
+				textscale	0.17
+				forecolor	0.6, 0.8, 0.8, 1
+				noevents	1
+			}
+			windowDef vr_help_line4 {
+				rect		0, 74, 510, 16
+				text		"Left stick back: step back"
+				textscale	0.17
+				forecolor	0.6, 0.8, 0.8, 1
+				noevents	1
+			}
+			windowDef vr_help_line5 {
+				rect		0, 90, 510, 16
+				text		"Right stick forward / back: walk forward / back"
+				textscale	0.17
+				forecolor	0.6, 0.8, 0.8, 1
+				noevents	1
+			}
+			windowDef vr_help_line6 {
+				rect		0, 106, 510, 16
+				text		"Right stick left / right: turn"
+				textscale	0.17
+				forecolor	0.6, 0.8, 0.8, 1
+				noevents	1
+			}
+			windowDef vr_help_line7 {
+				rect		0, 128, 510, 16
+				text		"Moving - Teleport Off"
+				textscale	0.2
+				forecolor	1, 1, 1, 1
+				noevents	1
+			}
+			windowDef vr_help_line8 {
+				rect		0, 146, 510, 16
+				text		"Left stick: walk      Right stick left / right: turn"
+				textscale	0.17
+				forecolor	0.6, 0.8, 0.8, 1
+				noevents	1
+			}
+			windowDef vr_help_line9 {
+				rect		0, 168, 510, 16
+				text		"Right hand"
+				textscale	0.2
+				forecolor	1, 1, 1, 1
+				noevents	1
+			}
+			windowDef vr_help_line10 {
+				rect		0, 186, 510, 16
+				text		"Trigger: fire        A: crouch        B: jump"
+				textscale	0.17
+				forecolor	0.6, 0.8, 0.8, 1
+				noevents	1
+			}
+			windowDef vr_help_line11 {
+				rect		0, 202, 510, 16
+				text		"Grip tap: reload"
+				textscale	0.17
+				forecolor	0.6, 0.8, 0.8, 1
+				noevents	1
+			}
+			windowDef vr_help_line12 {
+				rect		0, 218, 510, 16
+				text		"Grip hold: weapon wheel - tilt right stick or point hand, let go to pick"
+				textscale	0.17
+				forecolor	0.6, 0.8, 0.8, 1
+				noevents	1
+			}
+			windowDef vr_help_line13 {
+				rect		0, 234, 510, 16
+				text		"Right stick click: show / hide body"
+				textscale	0.17
+				forecolor	0.6, 0.8, 0.8, 1
+				noevents	1
+			}
+			windowDef vr_help_line14 {
+				rect		0, 256, 510, 16
+				text		"Left hand"
+				textscale	0.2
+				forecolor	1, 1, 1, 1
+				noevents	1
+			}
+			windowDef vr_help_line15 {
+				rect		0, 274, 510, 16
+				text		"Trigger: run        Grip: steady two-handed weapon"
+				textscale	0.17
+				forecolor	0.6, 0.8, 0.8, 1
+				noevents	1
+			}
+			windowDef vr_help_line16 {
+				rect		0, 290, 510, 16
+				text		"X: PDA        Y: flashlight        Menu: pause"
+				textscale	0.17
+				forecolor	0.6, 0.8, 0.8, 1
+				noevents	1
+			}
+			windowDef vr_help_line17 {
+				rect		0, 306, 510, 16
+				text		"Left stick click: slow-mo / Soul Cube"
+				textscale	0.17
+				forecolor	0.6, 0.8, 0.8, 1
+				noevents	1
+			}
+			windowDef vr_help_line18 {
+				rect		0, 322, 510, 16
+				text		"Right grip + left stick click: recenter body"
+				textscale	0.17
+				forecolor	0.6, 0.8, 0.8, 1
+				noevents	1
 			}
 		}
 

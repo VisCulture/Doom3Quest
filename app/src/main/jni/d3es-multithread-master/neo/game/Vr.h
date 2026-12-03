@@ -504,6 +504,9 @@ extern idCVar	vr_teleport;
 extern idCVar	vr_teleportMode;
 extern idCVar	vr_teleportMaxTravel;
 extern idCVar	vr_teleportThroughDoors;
+extern idCVar	vr_movementMode;
+extern idCVar	vr_teleportFadeTime;
+extern idCVar	vr_stepBackDist;
 extern idCVar	vr_motionSickness;
 extern idCVar	vr_strobeTime;
 

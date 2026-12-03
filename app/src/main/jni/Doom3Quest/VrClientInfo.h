@@ -75,6 +75,12 @@ typedef struct {
 
     vec3_t offhandangles_temp;
     vec3_t offhandoffset_temp;
+
+    //Teleport locomotion (vr_movementMode 1)
+    bool teleportAiming;     // off-hand stick held forward: show the teleport arc
+    int teleportRequest;     // incremented each time the stick is released to teleport
+    int stepBackRequest;     // incremented each time the stick is pulled back (while not aiming)
+    float weaponWheelStick[2]; // turning stick x/y while the weapon wheel is open (0,0 = centred)
 } vrClientInfo;
 
 extern vrClientInfo *pVRClientInfo;

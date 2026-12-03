@@ -298,8 +298,14 @@ bool idPlayer::CanReachPosition( const idVec3& pos, idVec3& betterPos )
     }
     float height = pos.z - floorPos.z;
 
+    // Stairs: a flight of stairs is often a single AAS area, so its "floor" (and our feet, if we're
+    // standing in the same area) can be far above or below the step we're aiming at, which made the
+    // height test reject every step. If the point is genuinely inside the target area, it's
+    // walkable space of that area, so skip the height test and let the route check decide.
+    const bool insideTargetArea = aas && toAreaNum && aas->PointAreaNum( pos + idVec3( 0, 0, 1 ) ) == toAreaNum;
+
     // if it's higher off the floor than we can jump, or lower than we can fall, then give up now
-    if (height > pm_jumpheight.GetFloat() + 2 || height < -140)
+    if (!insideTargetArea && (height > pm_jumpheight.GetFloat() + 2 || height < -140))
         return false;
 
     // if there's no AAS, we can teleport anywhere horizontal we can see, as long as it's height is within jumping or falling height
@@ -316,7 +322,11 @@ bool idPlayer::CanReachPosition( const idVec3& pos, idVec3& betterPos )
     if (ai_debugMove.GetBool())
         aas->ShowWalkPath(origin, toAreaNum, betterPos, travelFlags);
     if (areaNum == toAreaNum)
-        return true;
+    {
+        // Teleport locomotion: one area can span a gap (e.g. a bridge that isn't there yet), so still
+        // check there's ground all the way
+        return vr_movementMode.GetInteger() != 1 || CheckTeleportPath(betterPos, toAreaNum);
+    }
 
     aas->PushPointIntoAreaNum(areaNum, origin);
     idReachability* reach = NULL;
@@ -1409,6 +1419,8 @@ idPlayer::idPlayer() {
     aas = NULL;
     travelFlags = TFL_WALK | TFL_AIR | TFL_CROUCH | TFL_WALKOFFLEDGE | TFL_BARRIERJUMP | TFL_JUMP | TFL_LADDER | TFL_WATERJUMP | TFL_ELEVATOR | TFL_SPECIAL;
     aimValidForTeleport = false;
+    teleportRequestSeen = -1;
+    stepBackRequestSeen = -1;
 
     teleportAimPoint = vec3_zero;
     teleportPoint = vec3_zero;
@@ -4175,7 +4187,9 @@ void idPlayer::DrawHUD( idUserInterface *_hud ) {
 void idPlayer::DrawWeaponWheel(idUserInterface *_hud) {
     //Update visibility
     _hud->SetStateInt("weapon_wheel", vr_weaponWheel.GetBool() ? 1 : 0);
+    static bool wheelWasOpen = false; // false on the first frame the wheel is shown
     if (!vr_weaponWheel.GetBool()) {
+        wheelWasOpen = false;
         return;
     }
 
@@ -4186,6 +4200,39 @@ void idPlayer::DrawWeaponWheel(idUserInterface *_hud) {
     diff[ROLL] = vr_weaponWheelDir[ROLL] - pVRClientInfo->weaponangles_temp[ROLL] + pVRClientInfo->hmdorientation_temp[ROLL];
     while (diff[YAW] > 180) diff[YAW] -= 360;
     while (diff[YAW] < -180) diff[YAW] += 360;
+
+    // Turning stick: tilting it towards a weapon picks it, as if the hand had moved that way.
+    // After the stick has been used, the hand only takes over again once it actually moves.
+    static bool stickPicked = false;
+    static float handAtStick[2] = { 0, 0 };
+    if ( !wheelWasOpen )
+    {
+        stickPicked = false;
+    }
+    wheelWasOpen = true;
+    const float sx = pVRClientInfo->weaponWheelStick[0];
+    const float sy = pVRClientInfo->weaponWheelStick[1];
+    if ( sx * sx + sy * sy > 0.5f * 0.5f )
+    {
+        stickPicked = true;
+        handAtStick[0] = diff[PITCH];
+        handAtStick[1] = diff[YAW];
+        diff[YAW] = sx * 30.0f;
+        diff[PITCH] = sy * 30.0f;
+    }
+    else if ( stickPicked )
+    {
+        const float dp = diff[PITCH] - handAtStick[0];
+        const float dy = diff[YAW] - handAtStick[1];
+        if ( dp * dp + dy * dy > 10.0f * 10.0f )
+        {
+            stickPicked = false; // the hand moved: hand pointing again, measured from where it is now
+            vr_weaponWheelDir[PITCH] -= handAtStick[0];
+            vr_weaponWheelDir[YAW] -= handAtStick[1];
+        }
+        diff[PITCH] = diff[YAW] = 0; // keep the stick's pick (no selection change, cursor centred)
+    }
+
     float dir = RAD2DEG(atan2(diff[PITCH], diff[YAW]));
     //gameLocal.Warning("Weapon wheel hand dir %d", (int)dir);
 
@@ -7874,7 +7921,7 @@ void idPlayer::UpdateTeleportAim()// idVec3 beamOrigin, idMat3 beamAxis )// idVe
     static idVec3 beamOrigin = vec3_zero;
     static idMat3 beamAxis = mat3_identity;
 
-    bool showTeleport = ( vr_teleport.GetInteger() > 1 || ( !commonVr->VR_USE_MOTION_CONTROLS && vr_teleport.GetInteger() > 0 ) ) && commonVr->teleportButtonCount != 0;
+    bool showTeleport = ( vr_movementMode.GetInteger() == 1 || vr_teleport.GetInteger() > 1 || ( !commonVr->VR_USE_MOTION_CONTROLS && vr_teleport.GetInteger() > 0 ) ) && commonVr->teleportButtonCount != 0;
     static bool lastShowTeleport = false;
 
     if ( !lastShowTeleport )
@@ -8189,6 +8236,37 @@ void idPlayer::UpdateTeleportAim()// idVec3 beamOrigin, idMat3 beamAxis )// idVe
         endPos = last;
     }
 
+    // Teleport locomotion: if the spot the beam landed on isn't usable (typically stairs, where the
+    // player's box overlaps several steps, or a wall/riser), find the farthest spot we can stand on
+    // along the line from our feet to where the beam ended. That lands us on the steps, or at the
+    // top/bottom of the flight, whenever a visible, reachable spot exists.
+    if ( vr_movementMode.GetInteger() == 1 && !aimValidForTeleport )
+    {
+        idVec3 standPoint;
+        if ( FindLocomotionTeleportTarget( endPos, standPoint ) )
+        {
+            aimValidForTeleport = true;
+            pleaseDuck = false;
+            isShowing = true;
+            teleportPoint = standPoint;
+            teleportTarget->GetRenderEntity()->weaponDepthHack = false;
+
+            // lay the telepad flat, facing along the beam (same maths as for a beam hit above)
+            idAngles surfaceAngle = idVec3( 0, 0, 1 ).ToAngles().Normalize180();
+            idAngles muzzleAngle = beamAxis.ToAngles().Normalize180();
+            muzzleAngle.roll = 0;
+            surfaceAngle.pitch *= -1;
+            surfaceAngle.yaw += 180;
+            surfaceAngle.Normalize180();
+            idAngles diffAngle = idAngles( 0, 0, muzzleAngle.yaw - surfaceAngle.yaw ).Normalize180();
+            float rollDiff = diffAngle.roll * 1 / ( 90 / surfaceAngle.pitch );
+            surfaceAngle.roll = muzzleAngle.roll - rollDiff;
+            surfaceAngle.Normalize180();
+            const idMat3 correct = idAngles( -90.0f, 0.0f, 90.0f ).ToMat3();
+            padAxis = correct * ( surfaceAngle.ToMat3() * forward.Inverse() );
+        }
+    }
+
     teleportTarget->SetOrigin( beamOrigin );
 
     // an approximation of a parabola has been scanned for surface hits and the endpoint has been calculated.
@@ -8230,7 +8308,7 @@ void idPlayer::UpdateTeleportAim()// idVec3 beamOrigin, idMat3 beamAxis )// idVe
     teleportTargetAnimator->SetJointPos( teleportCenterPadJoint, JOINTMOD_WORLD_OVERRIDE, jpos );
     teleportTargetAnimator->SetJointAxis( teleportCenterPadJoint, JOINTMOD_WORLD_OVERRIDE, padAxis );
 
-    if ( vr_teleportShowAimAssist.GetInteger() )
+    if ( vr_teleportShowAimAssist.GetInteger() || vr_movementMode.GetInteger() == 1 ) // locomotion: always show the pad where we'll actually land
     {
         // if we want to have the telepad reflect the aim assist, update the joint for the telepad
         //otherwise it will use the same origin as the aiming point
@@ -12981,6 +13059,10 @@ void idPlayer::Think( void ) {
 	// determine if portal sky is in pvs
 	gameLocal.portalSkyActive = gameLocal.pvs.CheckAreasForPortalSky(gameLocal.GetPlayerPVS(), GetPhysics()->GetOrigin());
 
+	// Teleport locomotion: must run before UpdateTeleportAim(), which clears the
+	// aim on the frame the stick is released.
+	UpdateTeleportLocomotion();
+
 	// stereo rendering laser sight that replaces the crosshair
 	for( int h = 0; h < 2; h++ )
 	{
@@ -14160,7 +14242,7 @@ void idPlayer::UpdateLaserSight( int hand )
 
     // Carl: teleport
     static bool oldTeleport = false;
-    bool showTeleport = vr_teleport.GetInteger() == 1 && commonVr->VR_USE_MOTION_CONTROLS; // only show the teleport gun cursor if we're teleporting using the gun aim mode
+    bool showTeleport = vr_teleport.GetInteger() == 1 && commonVr->VR_USE_MOTION_CONTROLS && vr_movementMode.GetInteger() != 1; // only show the teleport gun cursor if we're teleporting using the gun aim mode
     showTeleport = showTeleport && !AI_DEAD && !gameLocal.inCinematic && !game->IsPDAOpen();
 
     // check if lasersight should be hidden
@@ -15620,6 +15702,11 @@ bool idPlayer::GetTeleportBeamOrigin( idVec3 &beamOrigin, idMat3 &beamAxis ) // 
 
     int teleportHand, hand;
     teleportHand = vr_teleport.GetInteger();
+    if ( vr_movementMode.GetInteger() == 1 )
+    {
+        // Teleport locomotion: aim from the off-hand, the one whose stick drives the teleport.
+        teleportHand = ( vr_weaponHand.GetInteger() == HAND_RIGHT ) ? TP_HAND_LEFT : TP_HAND_RIGHT;
+    }
     if( teleportHand == TP_HAND_RIGHT )
         hand = HAND_RIGHT;
     else if( teleportHand == TP_HAND_LEFT )
@@ -15643,17 +15730,36 @@ bool idPlayer::GetTeleportBeamOrigin( idVec3 &beamOrigin, idMat3 &beamAxis ) // 
     }
     else // teleport aim origin from the hand
     {
-        if ( !hands[hand].weapon->ShowCrosshair() ||
-             hands[hand].weapon->IsHidden() ||
-             hands[ hand ].weapon->hideOffset != 0 ||						// Koz - turn off lasersight If gun is lowered ( in gui ).
-             commonVr->handInGui || 						// turn off lasersight if hand is in gui.
-			 hands[ hand ].weapon.GetEntity()->GetGrabberState() >= 2 	// Koz turn off laser sight if grabber is dragging an entity
-             )
+        // Teleport locomotion: an empty or hidden off-hand must still be able to aim,
+        // so in that mode only a hand in a GUI or dragging an object blocks the beam.
+        const bool locomotion = ( vr_movementMode.GetInteger() == 1 );
+        const bool weaponUnusable = !hands[hand].weapon->ShowCrosshair() ||
+                                    hands[hand].weapon->IsHidden() ||
+                                    hands[ hand ].weapon->hideOffset != 0;						// Koz - turn off lasersight If gun is lowered ( in gui ).
+        if ( commonVr->handInGui || 						// turn off lasersight if hand is in gui.
+			 hands[ hand ].weapon.GetEntity()->GetGrabberState() >= 2 || 	// Koz turn off laser sight if grabber is dragging an entity
+             ( weaponUnusable && !locomotion ) )
         {
             return false;
         }
 
-        if( hands[hand].holdingFlashlight() ) // flashlight is in the hand, so originate the beam slightly in front of the flashlight.
+        if ( weaponUnusable ) // locomotion with no usable weapon in the hand: beam from the hand joint
+        {
+            if ( animator.GetJointTransform( ik_hand[ hand ], gameLocal.time, beamOrigin, beamAxis ) )
+            {
+                beamAxis = ik_handCorrectAxis[ hand ][ 1 ].Inverse() * beamAxis;
+                beamOrigin = beamOrigin * renderEntity.axis + renderEntity.origin;
+                beamAxis = beamAxis * renderEntity.axis;
+                beamOrigin += beamOff[ hand ] * beamAxis;
+            }
+            else
+            {
+                // no hand joint (e.g. body hidden): beam from in front of the head instead
+                beamAxis = commonVr->lastHMDViewAxis;
+                beamOrigin = commonVr->lastHMDViewOrigin + 12 * beamAxis[ 0 ] + 5 * beamAxis[ 2 ];
+            }
+        }
+        else if( hands[hand].holdingFlashlight() ) // flashlight is in the hand, so originate the beam slightly in front of the flashlight.
         {
             beamAxis = flashlight->GetRenderEntity()->axis;
             beamOrigin = flashlight->GetRenderEntity()->origin + 10 * beamAxis[ 0 ];
@@ -16882,6 +16988,257 @@ idPlayer::TeleportDeath
 */
 void idPlayer::TeleportDeath( int killer ) {
 	teleportKiller = killer;
+}
+
+/*
+====================
+idPlayer::UpdateTeleportLocomotion
+
+Comfort teleport driven by the off-hand thumbstick (see VrInputDefault.c).
+While the stick is held forward the existing Fully Possessed arc/telepad is shown;
+releasing it teleports along the AAS walk path (so triggers on the way still fire)
+behind a short black blink.
+====================
+*/
+void idPlayer::UpdateTeleportLocomotion()
+{
+    if ( vr_movementMode.GetInteger() != 1 || pVRClientInfo == nullptr || entityNumber != gameLocal.localClientNum )
+    {
+        return;
+    }
+
+    commonVr->teleportButtonCount = pVRClientInfo->teleportAiming ? 1 : 0;
+
+    // Step back: pulling the stick back (when not aiming) hops one step backwards with an instant cut.
+    const int stepRequest = pVRClientInfo->stepBackRequest;
+    if ( stepBackRequestSeen == -1 )
+    {
+        stepBackRequestSeen = stepRequest; // first frame after spawn/load: don't act on a stale request
+    }
+    else if ( stepRequest != stepBackRequestSeen )
+    {
+        stepBackRequestSeen = stepRequest;
+        LocomotionStepBack();
+    }
+
+    const int request = pVRClientInfo->teleportRequest;
+    if ( teleportRequestSeen == -1 )
+    {
+        teleportRequestSeen = request; // first frame after spawn/load: don't act on a stale request
+        return;
+    }
+    if ( request == teleportRequestSeen )
+    {
+        return;
+    }
+    teleportRequestSeen = request;
+
+    // aimValidForTeleport/teleportPoint still hold the result of last frame's aim
+    if ( !aimValidForTeleport || AI_DEAD || gameLocal.inCinematic || warpMove || noclip || game->IsPDAOpen() )
+    {
+        return;
+    }
+
+    const int fadeMs = vr_teleportFadeTime.GetInteger();
+    if ( fadeMs > 0 )
+    {
+        playerView.Fade( colorBlack, 0 );
+        playerView.Fade( idVec4( 0.0f, 0.0f, 0.0f, 0.0f ), fadeMs );
+    }
+
+    const bool instant = ( vr_teleportMode.GetInteger() == 0 );
+    if ( instant )
+    {
+        // Teleport() telefrags anything at the destination unless noclip is set;
+        // landing must never kill monsters, so suppress KillBox for this move.
+        noclip = true;
+    }
+
+    TeleportPath( teleportPoint );
+
+    // Note: Teleport() calls LowerWeapon(), but in this port that is a no-op unless a
+    // GUI/cinematic is active, which we've excluded above, so no RaiseWeapon() is needed.
+    if ( instant )
+    {
+        noclip = false;
+    }
+
+    aimValidForTeleport = false;
+}
+
+/*
+====================
+idPlayer::DropToTeleportStandPoint
+
+Teleport locomotion: drop the player's own collision box straight down at (x, y), starting a step
+above hiZ (or lower, if that start is inside a ceiling) and ending a little below loZ. Where it
+comes to rest is a spot the player can genuinely stand on, including on stairs, where a single
+point on one step would have the box overlapping the steps above it.
+====================
+*/
+bool idPlayer::DropToTeleportStandPoint( float x, float y, float hiZ, float loZ, idVec3& standPoint )
+{
+    idClipModel* clip = physicsObj.GetClipModel();
+    if ( !clip )
+    {
+        return false;
+    }
+    const idMat3& clipAxis = clip->GetAxis();
+    const int mask = physicsObj.GetClipMask();
+    const float step = pm_stepsize.GetFloat();
+    const float startZ[3] = { hiZ + step, ( hiZ + loZ ) * 0.5f + step, loZ + step };
+    const idVec3 end( x, y, loZ - 2.0f * step );
+
+    for ( int i = 0; i < 3; i++ )
+    {
+        const idVec3 start( x, y, startZ[i] );
+        if ( start.z <= end.z || gameLocal.clip.Contents( start, clip, clipAxis, mask, this ) )
+        {
+            continue; // starts inside something (low ceiling, wall): try starting lower
+        }
+        trace_t tr;
+        gameLocal.clip.Translation( tr, start, end, clip, clipAxis, mask, this );
+        if ( tr.fraction >= 1.0f )
+        {
+            return false; // nothing to stand on within range (a drop or a hole)
+        }
+        if ( tr.c.normal.z < 0.7f )
+        {
+            return false; // too steep to stand on
+        }
+        standPoint = tr.endpos;
+        return true;
+    }
+    return false;
+}
+
+/*
+====================
+idPlayer::FindLocomotionTeleportTarget
+
+Teleport locomotion: walk back from where the beam ended towards the player's feet and return the
+farthest spot that the player can stand on, can see from their head, and can walk to.
+====================
+*/
+bool idPlayer::FindLocomotionTeleportTarget( const idVec3& aimEnd, idVec3& standPoint )
+{
+    // The reachability test does AAS routing, so reuse the answer while the aim is steady.
+    static idVec3 lastAimEnd = vec3_zero;
+    static idVec3 lastOrigin = vec3_zero;
+    static idVec3 lastResult = vec3_zero;
+    static bool lastValid = false;
+    static int lastTime = 0;
+
+    const idVec3 origin = physicsObj.GetOrigin();
+    if ( ( aimEnd - lastAimEnd ).LengthSqr() < 2.0f * 2.0f && ( origin - lastOrigin ).LengthSqr() < 1.0f &&
+         gameLocal.time >= lastTime && gameLocal.time - lastTime < 250 )
+    {
+        standPoint = lastResult;
+        return lastValid;
+    }
+    lastAimEnd = aimEnd;
+    lastOrigin = origin;
+    lastTime = gameLocal.time;
+    lastValid = false;
+
+    idVec2 dir = aimEnd.ToVec2() - origin.ToVec2();
+    const float len = dir.Length();
+    const float minDist = 24.0f; // closer than this isn't worth teleporting
+    const float spacing = 12.0f;
+    if ( len < minDist )
+    {
+        return false;
+    }
+    dir /= len;
+
+    const float hiZ = Max( aimEnd.z, origin.z );
+    const float loZ = Min( aimEnd.z, origin.z );
+    const idVec3 eye = commonVr->lastHMDViewOrigin;
+    const int maxReachChecks = 6;
+    int reachChecks = 0;
+
+    for ( float d = len; d >= minDist && reachChecks < maxReachChecks; d -= spacing )
+    {
+        idVec3 candidate;
+        if ( !DropToTeleportStandPoint( origin.x + dir.x * d, origin.y + dir.y * d, hiZ, loZ, candidate ) )
+        {
+            continue;
+        }
+
+        // only somewhere we can actually see
+        trace_t tr;
+        if ( gameLocal.clip.TracePoint( tr, eye, candidate + idVec3( 0, 0, 16 ), MASK_SOLID, this ) )
+        {
+            continue;
+        }
+
+        reachChecks++;
+        idVec3 betterPos;
+        if ( CanReachPosition( candidate, betterPos ) )
+        {
+            standPoint = lastResult = candidate;
+            lastValid = true;
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
+====================
+idPlayer::LocomotionStepBack
+
+Teleport locomotion: hop vr_stepBackDist units backwards (away from where the head faces) with an
+instant cut. Walls stop it short; it follows stairs up or down a step or two, but never steps off a
+ledge.
+====================
+*/
+void idPlayer::LocomotionStepBack()
+{
+    const float dist = vr_stepBackDist.GetFloat();
+    if ( dist <= 0.0f || AI_DEAD || gameLocal.inCinematic || warpMove || noclip || game->IsPDAOpen() )
+    {
+        return;
+    }
+    idClipModel* clip = physicsObj.GetClipModel();
+    if ( !clip )
+    {
+        return;
+    }
+
+    const idVec3 origin = physicsObj.GetOrigin();
+    const idVec3 back = -idAngles( 0.0f, commonVr->lastHMDViewAxis.ToAngles().yaw, 0.0f ).ToForward();
+    const float step = pm_stepsize.GetFloat();
+
+    // slide the player's box backwards at step height, so walls and railings stop it short
+    trace_t tr;
+    const idVec3 start = origin + idVec3( 0, 0, step );
+    gameLocal.clip.Translation( tr, start, start + back * dist, clip, clip->GetAxis(), physicsObj.GetClipMask(), this );
+    const float moved = dist * tr.fraction - 1.0f;
+    if ( moved < 8.0f )
+    {
+        return; // backed against something
+    }
+
+    idVec3 dest;
+    if ( !DropToTeleportStandPoint( origin.x + back.x * moved, origin.y + back.y * moved, origin.z, origin.z - step, dest ) )
+    {
+        return; // a drop behind us: don't step off it
+    }
+
+    // touch any triggers on the way, and refuse to go through a locked door
+    idVec3 lastPos;
+    const bool clear = TeleportPathSegment( origin, dest, lastPos );
+    physicsObj.SetOrigin( origin );
+    if ( !clear )
+    {
+        return;
+    }
+
+    // Teleport() telefrags anything at the destination unless noclip is set
+    noclip = true;
+    Teleport( dest, viewAngles, NULL );
+    noclip = false;
 }
 
 /* Carl: TouchTriggers() at every point in a pathfinding walk from the player's position to target, then teleport to target.
@@ -18273,8 +18630,16 @@ bool idPlayer::CheckTeleportPathSegment(const idVec3& start, const idVec3& end, 
         if ( steps <= 0 ) steps = 1;
         idVec3 step = total / steps;
         idVec3 pos = start;
+        // Teleport locomotion: the AAS was built with every bridge/platform in place, so it happily
+        // routes across ones that haven't appeared yet. Require real ground under the whole walk.
+        const bool checkGround = ( vr_movementMode.GetInteger() == 1 );
+        const float minZ = Min( start.z, end.z );
         for ( int i = 0; i < steps; i++ )
         {
+            if ( checkGround && !TeleportPathHasGround( pos, minZ ) )
+            {
+                return false;
+            }
             physicsObj.SetOrigin( pos );
             // Check for doors
             {
@@ -18369,6 +18734,36 @@ bool idPlayer::CheckTeleportPathSegment(const idVec3& start, const idVec3& end, 
     return true;
 }
 
+/*
+====================
+idPlayer::TeleportPathHasGround
+
+Teleport locomotion: is there something to walk on under this point of the teleport path?
+Drops the player's box from a step above the point to a little below the lower end of the path
+segment (minZ), so walking off a ledge or down stairs passes, but crossing a gap - such as a bridge
+that hasn't extended yet - doesn't.
+====================
+*/
+bool idPlayer::TeleportPathHasGround( const idVec3& pos, float minZ )
+{
+    idClipModel* clip = physicsObj.GetClipModel();
+    if ( !clip )
+    {
+        return true;
+    }
+    const float step = pm_stepsize.GetFloat();
+    const idVec3 start( pos.x, pos.y, Max( pos.z, minZ ) + step );
+    const idVec3 end( pos.x, pos.y, minZ - 2.0f * step );
+    const int mask = physicsObj.GetClipMask();
+    if ( gameLocal.clip.Contents( start, clip, clip->GetAxis(), mask, this ) )
+    {
+        return true; // squeezed by a wall or doorway at this point: can't judge, so don't block
+    }
+    trace_t tr;
+    gameLocal.clip.Translation( tr, start, end, clip, clip->GetAxis(), mask, this );
+    return tr.fraction < 1.0f;
+}
+
 /* Carl: Check if we are trying to teleport through a locked or closed door
 ====================
 idPlayer::CheckTeleportPath
@@ -18450,10 +18845,10 @@ bool idPlayer::CheckTeleportPath(const idVec3& target, int toAreaNum)
             // Find next path segment.
             if ( !aas->WalkPathToGoal(path, currentArea, currentPos, toAreaNum, toPoint, travelFlags) )
             {
+                // finish in a straight line; the next loop iteration checks that segment
+                // (this used to jump straight to the target, skipping the check entirely)
                 path.moveGoal = toPoint;
                 path.moveAreaNum = toAreaNum;
-                currentPos = toPoint;
-                currentArea = toAreaNum;
             }
         }
         // Is this needed? Doesn't hurt.

@@ -1043,6 +1043,13 @@ float idGameLocal::CalcTorsoYawDelta(usercmd_t &cmd)
 
 bool idGameLocal::CMDButtonsAttackCall(int &teleportCanceled)
 {
+	// Teleport locomotion: firing never cancels the stick-driven teleport (pull the stick back to cancel),
+	// so the player can shoot while lining up an escape.
+	if ( vr_movementMode.GetInteger() == 1 )
+	{
+		return true;
+	}
+
 	if ( commonVr->teleportButtonCount != 0 && vr_teleportMode.GetInteger() == 0 )// dont cancel teleport
 	{
 		commonVr->teleportButtonCount = 0;

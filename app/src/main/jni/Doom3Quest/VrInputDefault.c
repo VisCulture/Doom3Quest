@@ -48,6 +48,53 @@ uint32_t offhandButtonsOld;
 
 void Doom3Quest_HapticEvent(const char* event, int position, int flags, int intensity, float angle, float yHeight );
 
+//Teleport stick state machine:
+//  push forward      -> aiming (game shows the arc)
+//  release to centre -> teleport request (game teleports if the target is valid)
+//  pull back         -> while aiming: cancel; otherwise: step back (instant cut)
+//  either way nothing more happens until the stick returns to centre
+typedef enum { TELEPORT_IDLE, TELEPORT_AIMING, TELEPORT_CANCELLED } teleportStickState_t;
+static teleportStickState_t teleportStickState = TELEPORT_IDLE;
+
+//Weapon wheel (held open by the weapon-hand grip)
+static bool weaponWheelOpen = false;
+static bool gripUsedForCombo = false;
+
+static void resetTeleportStick()
+{
+    teleportStickState = TELEPORT_IDLE;
+    pVRClientInfo->teleportAiming = false;
+}
+
+static void updateTeleportStick(XrVector2f stick)
+{
+    float dist = length(stick.x, stick.y);
+    switch (teleportStickState) {
+        case TELEPORT_IDLE:
+            if (stick.y > 0.7f) {
+                teleportStickState = TELEPORT_AIMING;
+            } else if (stick.y < -0.7f) {
+                pVRClientInfo->stepBackRequest++;
+                teleportStickState = TELEPORT_CANCELLED; // one step per pull: wait for the stick to recentre
+            }
+            break;
+        case TELEPORT_AIMING:
+            if (stick.y < -0.5f) {
+                teleportStickState = TELEPORT_CANCELLED;
+            } else if (dist < 0.3f) {
+                pVRClientInfo->teleportRequest++;
+                teleportStickState = TELEPORT_IDLE;
+            }
+            break;
+        case TELEPORT_CANCELLED:
+            if (dist < 0.3f) {
+                teleportStickState = TELEPORT_IDLE;
+            }
+            break;
+    }
+    pVRClientInfo->teleportAiming = (teleportStickState == TELEPORT_AIMING);
+}
+
 void HandleInput_Default(int controlscheme, int switchsticks)
 {
 	int primaryController = 1 - controlscheme;
@@ -109,6 +156,12 @@ void HandleInput_Default(int controlscheme, int switchsticks)
 
     if ( inMenu || inCinematic ) // Specific cases where we need to interact using mouse etc
     {
+        resetTeleportStick(); // never leave the arc stuck on when a menu/cutscene interrupts aiming
+        if (weaponWheelOpen) {
+            Android_SetImpulse(UB_IMPULSE24); // don't leave the wheel stuck open either
+            weaponWheelOpen = false;
+        }
+
 	    //Lubos BEGIN
 	    handleTrackedControllerButton_AsButton(leftTrackedRemoteState_new, leftTrackedRemoteState_old, true, ovrButton_Trigger, 1);
 	    handleTrackedControllerButton_AsButton(rightTrackedRemoteState_new, rightTrackedRemoteState_old, true, ovrButton_Trigger, 1);
@@ -139,6 +192,8 @@ void HandleInput_Default(int controlscheme, int switchsticks)
                 handleTrackedControllerButton_AsButton(weaponButtonsNew, weaponButtonsOld, false, ovrButton_Trigger, UB_ATTACK);
             }
 
+            //Weapon-hand grip: quick tap = reload, hold = weapon wheel (release to pick).
+            //Holding it for the recenter-body combo (grip + off-hand stick click) does neither.
             float	vr_reloadtimeoutms = 300.0f;
             static bool dominantGripPushed = false;
             static float dominantGripPushTime = 0.0f;
@@ -146,14 +201,35 @@ void HandleInput_Default(int controlscheme, int switchsticks)
             if (dominantGripPushed) {
                 if (dominantGripPushTime == 0) {
                     dominantGripPushTime = GetTimeInMilliSeconds();
+                    gripUsedForCombo = false;
                 }
-            } else {
-                if ((GetTimeInMilliSeconds() - dominantGripPushTime) < vr_reloadtimeoutms) {
+                if (!weaponWheelOpen && !gripUsedForCombo &&
+                    (GetTimeInMilliSeconds() - dominantGripPushTime) >= vr_reloadtimeoutms) {
+                    //Show weapon wheel
+                    Android_SetImpulse(UB_IMPULSE23);
+                    weaponWheelOpen = true;
+                }
+            } else if (dominantGripPushTime != 0) {
+                if (weaponWheelOpen) {
+                    //Hide weapon wheel, selecting the highlighted weapon
+                    Android_SetImpulse(UB_IMPULSE24);
+                    weaponWheelOpen = false;
+                } else if (!gripUsedForCombo &&
+                           (GetTimeInMilliSeconds() - dominantGripPushTime) < vr_reloadtimeoutms) {
                     //Reload
                     Android_SetImpulse(UB_IMPULSE13);
                 }
 
                 dominantGripPushTime = 0;
+            }
+
+            //While the wheel is open the turning stick picks a weapon instead of turning/moving
+            if (weaponWheelOpen) {
+                pVRClientInfo->weaponWheelStick[0] = pPrimaryJoystick.x;
+                pVRClientInfo->weaponWheelStick[1] = pPrimaryJoystick.y;
+            } else {
+                pVRClientInfo->weaponWheelStick[0] = 0;
+                pVRClientInfo->weaponWheelStick[1] = 0;
             }
 
             //Duck
@@ -166,10 +242,15 @@ void HandleInput_Default(int controlscheme, int switchsticks)
                 handleTrackedControllerButton_AsButton(weaponButtonsNew, weaponButtonsOld, false, domButton2, UB_UP);
             }
 
-            //Weapon Chooser
+            //Weapon Chooser: turning stick up/down cycles weapons, but only with smooth movement and the
+            //"Up/Down" weapon toggle. With teleport on it walks instead (below); the wheel is on the grip.
             static bool itemSwitched = false;
-            bool weaponWheel = Android_GetCVarInteger("vr_weaponToggle") == 1;
-            if (between(-0.2f, pPrimaryJoystick.x, 0.2f) &&
+            bool weaponWheel = false;
+            bool stickCyclesWeapons = Android_GetCVarInteger("vr_weaponToggle") == 0 &&
+                                      Android_GetCVarInteger("vr_movementMode") != 1;
+            if (!stickCyclesWeapons) {
+                itemSwitched = false;
+            } else if (between(-0.2f, pPrimaryJoystick.x, 0.2f) &&
                 (between(0.6f, pPrimaryJoystick.y, 1.0f) ||
                  between(-1.0f, pPrimaryJoystick.y, -0.6f)))
             {
@@ -222,6 +303,24 @@ void HandleInput_Default(int controlscheme, int switchsticks)
             remote_movementSideways = v[0] *  vr_movement_multiplier;
             remote_movementForward = v[1] *  vr_movement_multiplier;
 
+            //Teleport locomotion: the movement stick aims/teleports instead of walking
+            if (Android_GetCVarInteger("vr_movementMode") == 1) {
+                remote_movementSideways = 0;
+                remote_movementForward = 0;
+                pVRClientInfo->player_moving = false;
+                updateTeleportStick(pSecondaryJoystick);
+
+                //Turning stick forward/back walks forward/back (left/right still turns)
+                float fy = pPrimaryJoystick.y;
+                if (!weaponWheelOpen && fabs(fy) > 0.25f && fabs(fy) > fabs(pPrimaryJoystick.x)) {
+                    float amount = nonLinearFilter(fabs(fy)) * fabs(fy);
+                    remote_movementForward = (fy > 0 ? amount : -amount) * vr_movement_multiplier;
+                    pVRClientInfo->player_moving = true;
+                }
+            } else {
+                resetTeleportStick();
+            }
+
 
 	        //Lubos BEGIN
             {
@@ -233,12 +332,18 @@ void HandleInput_Default(int controlscheme, int switchsticks)
                     Android_SetImpulse(UB_IMPULSE34);
                 }
 
-                if (((offhandButtonsNew & ovrButton_Joystick) !=
-                     (offhandButtonsOld & ovrButton_Joystick)) &&
-                    (offhandButtonsNew & ovrButton_Joystick)) {
-
-                    //Turn on Flashlight
-                    Android_SetImpulse(UB_IMPULSE16);
+                bool offStickClicked = ((offhandButtonsNew & ovrButton_Joystick) !=
+                                        (offhandButtonsOld & ovrButton_Joystick)) &&
+                                       (offhandButtonsNew & ovrButton_Joystick);
+                if (offStickClicked && (weaponButtonsNew & ovrButton_GripTrigger)) {
+                    Android_SetImpulse(UB_IMPULSE32); //recenter body
+                    gripUsedForCombo = true;
+                    if (weaponWheelOpen) {
+                        Android_SetImpulse(UB_IMPULSE24);
+                        weaponWheelOpen = false;
+                    }
+                } else if (offStickClicked) {
+                    Android_SetImpulse(UB_IMPULSE25); //slow motion or soul cube artifact switch
                 }
 
                 if (((offhandButtonsNew & offButton1) !=
@@ -249,10 +354,7 @@ void HandleInput_Default(int controlscheme, int switchsticks)
                 if (((offhandButtonsNew & offButton2) !=
                      (offhandButtonsOld & offButton2)) &&
                     (offhandButtonsNew & offButton2)) {
-                    Android_SetImpulse(UB_IMPULSE25); //slow motion or soul cube artifact switch
-                }
-                if ((weaponButtonsNew & ovrButton_GripTrigger) && (offhandButtonsNew & ovrButton_Joystick) && !(offhandButtonsOld & ovrButton_Joystick)) {
-                    Android_SetImpulse(UB_IMPULSE32); //recenter body
+                    Android_SetImpulse(UB_IMPULSE16); //flashlight
                 }
             }
 
@@ -285,6 +387,9 @@ void HandleInput_Default(int controlscheme, int switchsticks)
                 joyx[j] = joyx[j-1];
             joyx[0] = pPrimaryJoystick.x;
             float joystickX = (joyx[0] + joyx[1] + joyx[2] + joyx[3]) / 4.0f;
+            if (weaponWheelOpen) {
+                joystickX = 0; //the stick is picking a weapon
+            }
 
 
             //No snap turn when using mounted gun

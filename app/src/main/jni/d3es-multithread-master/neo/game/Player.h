@@ -499,6 +499,8 @@ public:
     float					teleportAimPointPitch;
 
     bool					aimValidForTeleport;
+    int						teleportRequestSeen; // last pVRClientInfo->teleportRequest handled (-1 = not yet synced)
+    int						stepBackRequestSeen; // last pVRClientInfo->stepBackRequest handled (-1 = not yet synced)
 
     //GB
     bool					velocityPunched;
@@ -804,6 +806,11 @@ public:
     virtual void			TeleportPath( const idVec3& target );
     virtual bool			CheckTeleportPathSegment(const idVec3& start, const idVec3& end, idVec3& lastPos);
     virtual bool			CheckTeleportPath(const idVec3& target, int toAreaNum = 0);
+    void					UpdateTeleportLocomotion();
+    bool					DropToTeleportStandPoint( float x, float y, float hiZ, float loZ, idVec3& standPoint );
+    bool					FindLocomotionTeleportTarget( const idVec3& aimEnd, idVec3& standPoint );
+    void					LocomotionStepBack();
+    bool					TeleportPathHasGround( const idVec3& pos, float minZ );
 
     virtual void            SetupFlashlightHolster();
     virtual void            UpdateFlashlightHolster();

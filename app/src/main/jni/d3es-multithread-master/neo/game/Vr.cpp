@@ -174,6 +174,9 @@ idCVar vr_teleport( "vr_teleport", "2", CVAR_INTEGER | CVAR_ARCHIVE, "Player can
 idCVar vr_teleportMode("vr_teleportMode", "0", CVAR_INTEGER | CVAR_ARCHIVE, "Teleport Mode. 0 = Blink (default), 1 = Doom VFR style (slow time and warp speed), 2 = Doom VFR style + jet strafe)", 0, 2);
 idCVar vr_teleportMaxTravel( "vr_teleportMaxTravel", "950", CVAR_INTEGER | CVAR_ARCHIVE, "Maximum teleport path length/complexity/time. About 250 or 500 are good choices, but must be >= about 950 to use tightrope in MC Underground.", 150, 5000 );
 idCVar vr_teleportThroughDoors( "vr_teleportThroughDoors", "0", CVAR_BOOL | CVAR_ARCHIVE, "Player can teleport somewhere visible even if the path to get there takes them through closed (but not locked) doors." );
+idCVar vr_movementMode( "vr_movementMode", "1", CVAR_INTEGER | CVAR_ARCHIVE, "Locomotion. 0 = smooth thumbstick movement, 1 = teleport (push off-hand stick forward to aim, release to teleport, pull back to cancel)", 0, 1 );
+idCVar vr_stepBackDist( "vr_stepBackDist", "32", CVAR_FLOAT | CVAR_ARCHIVE, "Teleport locomotion: distance (game units, ~inches) to step back when the off-hand stick is pulled back. 0 = disabled", 0, 128 );
+idCVar vr_teleportFadeTime( "vr_teleportFadeTime", "150", CVAR_INTEGER | CVAR_ARCHIVE, "Teleport blink: milliseconds to fade back in from black after teleporting. 0 = no fade", 0, 1000 );
 
 //GB Check these
 idCVar vr_motionSickness( "vr_motionSickness", "0", CVAR_INTEGER | CVAR_ARCHIVE, "Motion sickness prevention aids. 0 = None, 1 = Chaperone, 2 = Reduce FOV, 3 = Black Screen, 4 = Black & Chaperone, 5 = Reduce FOV & Chaperone, 6 = Slow Mo, 7 = Slow Mo & Chaperone, 8 = Slow Mo & Reduce FOV, 9 = Slow Mo, Chaperone, Reduce FOV, 10 = Third Person, 11 = Particles, 12 = Particles & Chaperone", 0, 12 );
