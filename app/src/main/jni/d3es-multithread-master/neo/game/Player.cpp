@@ -1421,6 +1421,8 @@ idPlayer::idPlayer() {
     aimValidForTeleport = false;
     teleportRequestSeen = -1;
     stepBackRequestSeen = -1;
+    dodgeRequestSeen = -1;
+    teleportToLadder = false;
 
     teleportAimPoint = vec3_zero;
     teleportPoint = vec3_zero;
@@ -1459,6 +1461,7 @@ idPlayer::idPlayer() {
 	memset( &holsterRenderEntity, 0, sizeof( holsterRenderEntity ) );
 
 	hud						= NULL;
+	vrOverlay				= NULL;
 	objectiveSystem			= NULL;
 	objectiveSystemOpen		= false;
 
@@ -2131,6 +2134,7 @@ void idPlayer::Spawn( void ) {
 		if ( hud ) {
 			hud->Activate( true, gameLocal.time );
 		}
+		LoadVROverlay();
 
 		// load cursor
 		if ( spawnArgs.GetString( "cursor", "", temp ) ) {
@@ -2875,6 +2879,7 @@ void idPlayer::Restore( idRestoreGame *savefile ) {
 	}
 
 	savefile->ReadUserInterface(hud);
+	LoadVROverlay(); // not stored in savegames
 	savefile->ReadUserInterface(objectiveSystem);
 	savefile->ReadBool(objectiveSystemOpen);
 	if (fileSystem->RunningPhobos()) {
@@ -4132,12 +4137,67 @@ idPlayer::DrawHUD
 ===============
 */
 void idPlayer::DrawHUD( idUserInterface *_hud ) {
+    const bool hudDrawn = DrawHUDMain( _hud );
+    DrawVROverlay( hudDrawn );
+}
+
+/*
+===============
+idPlayer::LoadVROverlay
+
+guis/vr_overlay.gui (the weapon wheel's weapon name) is drawn on top of the
+HUD. It is kept out of hud.gui because the HUD's window tree is stored in savegames, and isn't
+saved itself, so it's (re)loaded on spawn and on restore.
+===============
+*/
+void idPlayer::LoadVROverlay()
+{
+    vrOverlay = NULL;
+    if ( gameLocal.isMultiplayer || !hud )
+    {
+        return;
+    }
+    vrOverlay = uiManager->FindGui( "guis/vr_overlay.gui", true, false, true );
+    if ( vrOverlay )
+    {
+        vrOverlay->Activate( true, gameLocal.time );
+    }
+}
+
+/*
+===============
+idPlayer::DrawVROverlay
+===============
+*/
+void idPlayer::DrawVROverlay( bool hudDrawn )
+{
+    if ( !vrOverlay )
+    {
+        return;
+    }
+    const bool wheel = hudDrawn && vr_weaponWheel.GetBool();
+    if ( !wheel )
+    {
+        return;
+    }
+    vrOverlay->SetStateInt( "weapon_wheel", 1 );
+    vrOverlay->Redraw( gameLocal.realClientTime );
+}
+
+/*
+===============
+idPlayer::DrawHUDMain
+
+The game's own HUD. Returns false when it isn't drawn.
+===============
+*/
+bool idPlayer::DrawHUDMain( idUserInterface *_hud ) {
     DrawWeaponWheel( _hud );
 
     // Koz begin
-    if ( game->isVR && vr_hudType.GetInteger() == VR_HUD_NONE && !vr_weaponWheel.GetBool())
+    if ( game->isVR && vr_hudType.GetInteger() == VR_HUD_NONE && !vr_weaponWheel.GetBool() )
     {
-        return;
+        return false;
     }
     // Koz end
 
@@ -4146,12 +4206,12 @@ void idPlayer::DrawHUD( idUserInterface *_hud ) {
         if (!weapon || (influenceActive != INFLUENCE_NONE && influenceActive <= INFLUENCE_LEVEL3) ||
             privateCameraView || (gameLocal.GetCamera() && !gameLocal.GetCamera()->spawnArgs.GetInt("AllowClickers")) ||
             !_hud || !g_showHud.GetBool()) {
-            return;
+            return false;
         }
         _hud->SetStateString("influenceVisible", va("%i", influenceActive == INFLUENCE_NONE));
         _hud->SetStateString("pickupsVisible", va("%i", influenceActive == INFLUENCE_NONE));
     } else if ( !hands[vr_weaponHand.GetInteger()].weapon || influenceActive != INFLUENCE_NONE || privateCameraView || gameLocal.GetCamera() || !_hud || !g_showHud.GetBool() ) {
-		return;
+		return false;
 	}
 
 	UpdateHudStats( _hud );
@@ -4182,6 +4242,7 @@ void idPlayer::DrawHUD( idUserInterface *_hud ) {
 			cursor->Redraw( gameLocal.realClientTime );*/
 		}
 	}
+	return true;
 }
 
 void idPlayer::DrawWeaponWheel(idUserInterface *_hud) {
@@ -4201,44 +4262,91 @@ void idPlayer::DrawWeaponWheel(idUserInterface *_hud) {
     while (diff[YAW] > 180) diff[YAW] -= 360;
     while (diff[YAW] < -180) diff[YAW] += 360;
 
-    // Turning stick: tilting it towards a weapon picks it, as if the hand had moved that way.
-    // After the stick has been used, the hand only takes over again once it actually moves.
+    // Weapons in order clockwise round the wheel, starting at the top.
+    const bool xp = fileSystem->RunningD3XP();
+    const int ring[] = { weapon_shotgun, weapon_handgrenade, weapon_rocketlauncher, weapon_bfg,
+                         xp ? weapon_shotgun_double : weapon_chainsaw, xp ? weapon_grabber : weapon_fists,
+                         weapon_plasmagun, weapon_machinegun, weapon_chaingun, weapon_pistol };
+    const int ringSize = sizeof( ring ) / sizeof( ring[0] );
+    const int before = vr_weaponWheelCurrent.GetInteger();
+
+    // Turning stick: rotate it round in a circle to step through the weapons you have, one per
+    // 40 degrees of rotation (clockwise = next round the wheel). Pointing with the hand still works;
+    // after the stick has been used, the hand only takes over again once it actually moves.
     static bool stickPicked = false;
+    static bool stickWasOut = false;
+    static float lastStickAngle = 0.0f;
+    static float stickAccum = 0.0f;
     static float handAtStick[2] = { 0, 0 };
     if ( !wheelWasOpen )
     {
-        stickPicked = false;
+        stickPicked = stickWasOut = false;
+        stickAccum = 0.0f;
     }
     wheelWasOpen = true;
+
     const float sx = pVRClientInfo->weaponWheelStick[0];
     const float sy = pVRClientInfo->weaponWheelStick[1];
-    if ( sx * sx + sy * sy > 0.5f * 0.5f )
+    if ( sx * sx + sy * sy > 0.6f * 0.6f )
     {
+        const float a = RAD2DEG( atan2( sy, sx ) );
+        if ( stickWasOut )
+        {
+            float d = a - lastStickAngle;
+            while ( d > 180.0f ) d -= 360.0f;
+            while ( d < -180.0f ) d += 360.0f;
+            stickAccum += d; // anticlockwise is positive
+            const float stepAngle = 40.0f;
+            while ( stickAccum <= -stepAngle || stickAccum >= stepAngle )
+            {
+                const int dirStep = stickAccum < 0 ? 1 : -1;
+                stickAccum += dirStep * stepAngle;
+                int idx = -1;
+                for ( int i = 0; i < ringSize; i++ )
+                {
+                    if ( ring[i] == vr_weaponWheelCurrent.GetInteger() ) idx = i;
+                }
+                if ( idx < 0 ) idx = dirStep > 0 ? ringSize - 1 : 0;
+                for ( int n = 0; n < ringSize; n++ )
+                {
+                    idx = ( idx + dirStep + ringSize ) % ringSize;
+                    const int w = ring[idx];
+                    if ( w >= 0 && ( w == weapon_fists || IsWeaponReady( w ) ) )
+                    {
+                        vr_weaponWheelCurrent.SetInteger( w );
+                        break;
+                    }
+                }
+            }
+        }
+        lastStickAngle = a;
+        stickWasOut = true;
         stickPicked = true;
         handAtStick[0] = diff[PITCH];
         handAtStick[1] = diff[YAW];
-        diff[YAW] = sx * 30.0f;
-        diff[PITCH] = sy * 30.0f;
     }
-    else if ( stickPicked )
+    else
     {
-        const float dp = diff[PITCH] - handAtStick[0];
-        const float dy = diff[YAW] - handAtStick[1];
-        if ( dp * dp + dy * dy > 10.0f * 10.0f )
+        stickWasOut = false;
+        stickAccum = 0.0f;
+        if ( stickPicked )
         {
-            stickPicked = false; // the hand moved: hand pointing again, measured from where it is now
-            vr_weaponWheelDir[PITCH] -= handAtStick[0];
-            vr_weaponWheelDir[YAW] -= handAtStick[1];
+            const float dp = diff[PITCH] - handAtStick[0];
+            const float dy = diff[YAW] - handAtStick[1];
+            if ( dp * dp + dy * dy > 10.0f * 10.0f )
+            {
+                stickPicked = false; // the hand moved: hand pointing again, measured from where it is now
+                vr_weaponWheelDir[PITCH] -= handAtStick[0];
+                vr_weaponWheelDir[YAW] -= handAtStick[1];
+            }
         }
-        diff[PITCH] = diff[YAW] = 0; // keep the stick's pick (no selection change, cursor centred)
     }
 
     float dir = RAD2DEG(atan2(diff[PITCH], diff[YAW]));
-    //gameLocal.Warning("Weapon wheel hand dir %d", (int)dir);
 
-    //Selecting weapons
+    //Selecting weapons with the hand
     float dst = sqrt(diff[PITCH] * diff[PITCH] + diff[YAW] * diff[YAW]);
-    if (dst > 15) {
+    if (!stickPicked && dst > 15) {
         if (dir < -160) vr_weaponWheelCurrent.SetInteger(weapon_machinegun);
         else if (dir < -130) vr_weaponWheelCurrent.SetInteger(weapon_plasmagun);
         else if (dir > 170) vr_weaponWheelCurrent.SetInteger(weapon_machinegun);
@@ -4248,55 +4356,64 @@ void idPlayer::DrawWeaponWheel(idUserInterface *_hud) {
         else if (dir > 45) vr_weaponWheelCurrent.SetInteger(weapon_handgrenade);
         else if (dir > 10) vr_weaponWheelCurrent.SetInteger(weapon_rocketlauncher);
         else if (dir > -20) vr_weaponWheelCurrent.SetInteger(weapon_bfg);
-        else if (dir > -60) vr_weaponWheelCurrent.SetInteger(fileSystem->RunningD3XP() ? weapon_shotgun_double : weapon_chainsaw);
-        else vr_weaponWheelCurrent.SetInteger(fileSystem->RunningD3XP() ? weapon_grabber : weapon_fists);
+        else if (dir > -60) vr_weaponWheelCurrent.SetInteger(xp ? weapon_shotgun_double : weapon_chainsaw);
+        else vr_weaponWheelCurrent.SetInteger(xp ? weapon_grabber : weapon_fists);
     }
 
-    //Define alpha values
     int currentWeapon = vr_weaponWheelCurrent.GetInteger();
-    float alphaMax = IsWeaponReady(currentWeapon) ? 0.6f : 0.0f;
-    float alphaEasy = 0.4f;
-    float alphaBase = 0.1f;
+    if ( currentWeapon != before )
+    {
+        pVRClientInfo->weaponWheelTick++; // short buzz on the weapon hand for each change
+    }
 
-    //Default value based on the weapon availability
+    //Define alpha values: owned weapons clearly visible, the selected one at full brightness
+    const bool currentUsable = currentWeapon == weapon_fists || IsWeaponReady(currentWeapon);
+    float alphaMax = currentUsable ? 1.0f : 0.35f;
+    float alphaEasy = 0.35f;
+    float alphaBase = 0.08f;
+
     static float alpha[MAX_WEAPONS] = {};
-    alpha[0] = alphaEasy;
-    alpha[1] = IsWeaponReady(weapon_pistol) ? alphaEasy : alphaBase;
-    alpha[2] = IsWeaponReady(weapon_shotgun) ? alphaEasy : alphaBase;
-    alpha[3] = IsWeaponReady(weapon_machinegun) ? alphaEasy : alphaBase;
-    alpha[4] = IsWeaponReady(weapon_chaingun) ? alphaEasy : alphaBase;
-    alpha[5] = IsWeaponReady(weapon_handgrenade) ? alphaEasy : alphaBase;
-    alpha[6] = IsWeaponReady(weapon_plasmagun) ? alphaEasy : alphaBase;
-    alpha[7] = IsWeaponReady(weapon_rocketlauncher) ? alphaEasy : alphaBase;
-    alpha[8] = IsWeaponReady(weapon_bfg) ? alphaEasy : alphaBase;
-    alpha[10] = IsWeaponReady(weapon_chainsaw) ? alphaEasy : alphaBase;
-    alpha[12] = IsWeaponReady(weapon_grabber) ? alphaEasy : alphaBase;
-    alpha[13] = IsWeaponReady(weapon_shotgun_double) ? alphaEasy : alphaBase;
+    alpha[0] = currentWeapon == weapon_fists ? alphaMax : alphaEasy;
+#define WHEEL_ALPHA( slot, w ) alpha[slot] = ( currentWeapon == (w) ) ? alphaMax : ( IsWeaponReady(w) ? alphaEasy : alphaBase )
+    WHEEL_ALPHA( 1, weapon_pistol );
+    WHEEL_ALPHA( 2, weapon_shotgun );
+    WHEEL_ALPHA( 3, weapon_machinegun );
+    WHEEL_ALPHA( 4, weapon_chaingun );
+    WHEEL_ALPHA( 5, weapon_handgrenade );
+    WHEEL_ALPHA( 6, weapon_plasmagun );
+    WHEEL_ALPHA( 7, weapon_rocketlauncher );
+    WHEEL_ALPHA( 8, weapon_bfg );
+    WHEEL_ALPHA( 10, weapon_chainsaw );
+    WHEEL_ALPHA( 12, weapon_grabber );
+    WHEEL_ALPHA( 13, weapon_shotgun_double );
+#undef WHEEL_ALPHA
 
-    //Highlight selected weapon
-    alpha[0] += currentWeapon == weapon_fists ? alphaMax : 0;
-    alpha[1] += currentWeapon == weapon_pistol ? alphaMax : 0;
-    alpha[2] += currentWeapon == weapon_shotgun ? alphaMax : 0;
-    alpha[3] += currentWeapon == weapon_machinegun ? alphaMax : 0;
-    alpha[4] += currentWeapon == weapon_chaingun ? alphaMax : 0;
-    alpha[5] += currentWeapon == weapon_handgrenade ? alphaMax : 0;
-    alpha[6] += currentWeapon == weapon_plasmagun ? alphaMax : 0;
-    alpha[7] += currentWeapon == weapon_rocketlauncher ? alphaMax : 0;
-    alpha[8] += currentWeapon == weapon_bfg ? alphaMax : 0;
-    alpha[10] += currentWeapon == weapon_chainsaw ? alphaMax : 0;
-    alpha[12] += currentWeapon == weapon_grabber ? alphaMax : 0;
-    alpha[13] += currentWeapon == weapon_shotgun_double ? alphaMax : 0;
-
-    //Cross-fading
+    //Quick cross-fade (fast enough to keep up with spinning the stick)
     static float finalAlpha[MAX_WEAPONS] = {};
     for (int i = 0; i < MAX_WEAPONS; i++) {
-        finalAlpha[i] = finalAlpha[i] * 0.8f + alpha[i] * 0.2f;
+        finalAlpha[i] = finalAlpha[i] * 0.5f + alpha[i] * 0.5f;
     }
 
-    //Calculate cursor
-    float x = 100 + 100 * diff[YAW] / 30.0f;
-    float y = 80 - 80 * diff[PITCH] / 30.0f;
-    float glow = fmax(0.5f - dst / 50.0f, 0.0f);
+    //Glow sits on the selected weapon's icon (positions match vr_weapon_wheel.gui)
+    float x = 100, y = 80;
+    const char* name = "";
+    if ( currentWeapon == weapon_shotgun )                { x = 100; y = 21;  name = "Shotgun"; }
+    else if ( currentWeapon == weapon_handgrenade )       { x = 148; y = 37;  name = "Grenades"; }
+    else if ( currentWeapon == weapon_rocketlauncher )    { x = 166; y = 57;  name = "Rocket Launcher"; }
+    else if ( currentWeapon == weapon_bfg )               { x = 174; y = 85;  name = "BFG 9000"; }
+    else if ( currentWeapon == weapon_chainsaw )          { x = 158; y = 113; name = "Chainsaw"; }
+    else if ( currentWeapon == weapon_shotgun_double )    { x = 158; y = 113; name = "Double Shotgun"; }
+    else if ( currentWeapon == weapon_fists )             { x = 100; y = 137; name = "Fists"; }
+    else if ( currentWeapon == weapon_grabber )           { x = 100; y = 137; name = "Grabber"; }
+    else if ( currentWeapon == weapon_plasmagun )         { x = 42;  y = 113; name = "Plasma Gun"; }
+    else if ( currentWeapon == weapon_machinegun )        { x = 26;  y = 85;  name = "Machine Gun"; }
+    else if ( currentWeapon == weapon_chaingun )          { x = 34;  y = 57;  name = "Chaingun"; }
+    else if ( currentWeapon == weapon_pistol )            { x = 52;  y = 37;  name = "Pistol"; }
+    float glow = currentUsable ? 1.0f : 0.4f;
+    if ( vrOverlay )
+    {
+        vrOverlay->SetStateString( "weapon_wheel_name", currentUsable ? name : va( "%s (unavailable)", name ) );
+    }
 
     //Apply values
     _hud->SetStateFloat("weapon_wheel_glow_x", x);
@@ -7943,6 +8060,7 @@ void idPlayer::UpdateTeleportAim()// idVec3 beamOrigin, idMat3 beamAxis )// idVe
     }
 
     aimValidForTeleport = false;
+    teleportToLadder = false;
 
     forward = idAngles(0.0f, beamAxis.ToAngles().yaw, 0.0f).ToMat3();
     teleportTarget->SetAxis( forward );
@@ -7959,6 +8077,15 @@ void idPlayer::UpdateTeleportAim()// idVec3 beamOrigin, idMat3 beamAxis )// idVe
 
     last = beamOrigin;
     z0 = beamOrigin.z;
+
+    // Teleport locomotion: the beam also stops on invisible player-clip (the smooth ramps laid over
+    // stairs) and is a few units thick, so it can't slip between the treads of open stairs.
+    const bool locomotion = ( vr_movementMode.GetInteger() == 1 );
+    const idBounds beamBounds( idVec3( -2.0f, -2.0f, -2.0f ), idVec3( 2.0f, 2.0f, 2.0f ) );
+    const int maxBeamPts = 64;
+    idVec3 beamPts[maxBeamPts]; // the beam's path, for FindGrazedStep()
+    int numBeamPts = 0;
+    beamPts[numBeamPts++] = beamOrigin;
 
     for ( int i = 0; i < numPoints; i++ )
     {
@@ -7984,12 +8111,25 @@ void idPlayer::UpdateTeleportAim()// idVec3 beamOrigin, idMat3 beamAxis )// idVe
 
         padAxis = forward;
 
-        if ( gameLocal.clip.TracePoint( traceResults, last, next, MASK_SHOT_RENDERMODEL, this ) )
+        bool beamHit = gameLocal.clip.TracePoint( traceResults, last, next, MASK_SHOT_RENDERMODEL, this );
+        if ( locomotion )
+        {
+            trace_t boxResults;
+            if ( gameLocal.clip.TraceBounds( boxResults, last, next, beamBounds, MASK_SOLID | CONTENTS_PLAYERCLIP, this ) &&
+                 !( i == 0 && boxResults.fraction <= 0.0f ) && // starts inside something at the hand: ignore
+                 ( !beamHit || boxResults.fraction < traceResults.fraction ) )
+            {
+                traceResults = boxResults;
+                beamHit = true;
+            }
+        }
+
+        if ( beamHit )
         {
 
             const char * hitMat;
 
-            hitMat = traceResults.c.material->GetName();
+            hitMat = traceResults.c.material ? traceResults.c.material->GetName() : "";
             float hitPitch = traceResults.c.normal.ToAngles().pitch;
 
             // handrails really make aiming suck, so skip any non floor hits that consist of these materials
@@ -8008,6 +8148,7 @@ void idPlayer::UpdateTeleportAim()// idVec3 beamOrigin, idMat3 beamAxis )// idVe
                     common->Printf( "Beam hit rejected: material %s hitpitch %f\n", hitMat,hitPitch );
                     last = next;
                     endPos = last;
+                    if ( numBeamPts < maxBeamPts ) beamPts[numBeamPts++] = next;
                     continue;
                 }
 
@@ -8016,6 +8157,7 @@ void idPlayer::UpdateTeleportAim()// idVec3 beamOrigin, idMat3 beamAxis )// idVe
             //common->Printf( "Beam hit material = %s\n", traceResults.c.material->GetName() );
             next = traceResults.c.point;
             endPos = next;
+            if ( numBeamPts < maxBeamPts ) beamPts[numBeamPts++] = next;
 
 
             //set the axis for the telepad to match the surface
@@ -8102,6 +8244,24 @@ void idPlayer::UpdateTeleportAim()// idVec3 beamOrigin, idMat3 beamAxis )// idVe
                         idRenderModel *model = rend->hModel;
                         aimElevator = (model && idStr::Cmp(model->Name(), "models/mapobjects/elevators/elevator.lwo") == 0);
                     }
+                }
+            }
+
+            // Teleport locomotion: aiming at a ladder takes us to its top (or, from above, its bottom)
+            if ( locomotion && aimLadder )
+            {
+                idVec3 ladderDest;
+                if ( FindLadderDestination( traceResults.c.point, traceResults.c.normal, ladderDest ) )
+                {
+                    teleportAimPoint = traceResults.c.point;
+                    teleportPoint = ladderDest;
+                    aimValidForTeleport = true;
+                    teleportToLadder = true;
+                    pleaseDuck = false;
+                    isShowing = true;
+                    teleportTarget->GetRenderEntity()->weaponDepthHack = false;
+                    padAxis = LocomotionFlatPadAxis( beamAxis, forward );
+                    break;
                 }
             }
 
@@ -8234,6 +8394,24 @@ void idPlayer::UpdateTeleportAim()// idVec3 beamOrigin, idMat3 beamAxis )// idVe
 
         last = next;
         endPos = last;
+        if ( numBeamPts < maxBeamPts ) beamPts[numBeamPts++] = next;
+    }
+
+    // Teleport locomotion, open-riser stairs: if the beam skimmed just over a step, then went under
+    // the stairs (through a gap between treads) to land on the floor beneath or behind them, land on
+    // that step instead. Takes priority over the beam's own result, which may be valid but unwanted.
+    if ( locomotion && !teleportToLadder )
+    {
+        idVec3 stepPoint;
+        if ( FindGrazedStep( beamPts, numBeamPts, stepPoint ) )
+        {
+            aimValidForTeleport = true;
+            pleaseDuck = false;
+            isShowing = true;
+            teleportPoint = teleportAimPoint = endPos = stepPoint;
+            teleportTarget->GetRenderEntity()->weaponDepthHack = false;
+            padAxis = LocomotionFlatPadAxis( beamAxis, forward );
+        }
     }
 
     // Teleport locomotion: if the spot the beam landed on isn't usable (typically stairs, where the
@@ -8250,20 +8428,7 @@ void idPlayer::UpdateTeleportAim()// idVec3 beamOrigin, idMat3 beamAxis )// idVe
             isShowing = true;
             teleportPoint = standPoint;
             teleportTarget->GetRenderEntity()->weaponDepthHack = false;
-
-            // lay the telepad flat, facing along the beam (same maths as for a beam hit above)
-            idAngles surfaceAngle = idVec3( 0, 0, 1 ).ToAngles().Normalize180();
-            idAngles muzzleAngle = beamAxis.ToAngles().Normalize180();
-            muzzleAngle.roll = 0;
-            surfaceAngle.pitch *= -1;
-            surfaceAngle.yaw += 180;
-            surfaceAngle.Normalize180();
-            idAngles diffAngle = idAngles( 0, 0, muzzleAngle.yaw - surfaceAngle.yaw ).Normalize180();
-            float rollDiff = diffAngle.roll * 1 / ( 90 / surfaceAngle.pitch );
-            surfaceAngle.roll = muzzleAngle.roll - rollDiff;
-            surfaceAngle.Normalize180();
-            const idMat3 correct = idAngles( -90.0f, 0.0f, 90.0f ).ToMat3();
-            padAxis = correct * ( surfaceAngle.ToMat3() * forward.Inverse() );
+            padAxis = LocomotionFlatPadAxis( beamAxis, forward );
         }
     }
 
@@ -9771,9 +9936,10 @@ void idPlayer::BobCycle( const idVec3 &pushVelocity ) {
 	}
 	viewBob[2] += bob;
 
-	// add fall height
+	// add fall height (not in VR: the view dipping on landing is uncomfortable)
 	delta = gameLocal.time - landTime;
-	if ( delta < LAND_DEFLECT_TIME ) {
+	if ( game->isVR ) {
+	} else if ( delta < LAND_DEFLECT_TIME ) {
 		f = delta / LAND_DEFLECT_TIME;
 		viewBob -= gravity * ( landChange * f );
 	} else if ( delta < LAND_DEFLECT_TIME + LAND_RETURN_TIME ) {
@@ -9970,7 +10136,11 @@ void idPlayer::UpdateViewAngles( void ) {
 
 	// if dead
 	if ( health <= 0 ) {
-		if ( pm_thirdPersonDeath.GetBool() ) {
+		if ( game->isVR ) {
+			// comfort: don't tilt or roll the world when we die
+			viewAngles.roll = 0.0f;
+			viewAngles.pitch = 0.0f;
+		} else if ( pm_thirdPersonDeath.GetBool() ) {
 			viewAngles.roll = 0.0f;
 			viewAngles.pitch = 30.0f;
 		} else {
@@ -12165,7 +12335,8 @@ void idPlayer::Move( void ) {
 	if ( spectating ) {
 		newEyeOffset = 0.0f;
 	} else if ( health <= 0 ) {
-		newEyeOffset = pm_deadviewheight.GetFloat();
+		// VR comfort: keep the view at standing height rather than sinking to the floor
+		newEyeOffset = game->isVR ? pm_normalviewheight.GetFloat() : pm_deadviewheight.GetFloat();
 	} else if ( physicsObj.IsCrouching() ) {
         // Koz begin
         if ( game->isVR && pVRClientInfo )
@@ -12394,7 +12565,8 @@ void idPlayer::Move_Interpolated( float fraction )
     }
     else if( health <= 0 )
     {
-        newEyeOffset = pm_deadviewheight.GetFloat();
+        // VR comfort: keep the view at standing height rather than sinking to the floor
+        newEyeOffset = game->isVR ? pm_normalviewheight.GetFloat() : pm_deadviewheight.GetFloat();
     }
     else if ( physicsObj.IsCrouching() )
     {
@@ -17018,7 +17190,19 @@ void idPlayer::UpdateTeleportLocomotion()
     else if ( stepRequest != stepBackRequestSeen )
     {
         stepBackRequestSeen = stepRequest;
-        LocomotionStepBack();
+        LocomotionStep( 180.0f, vr_stepBackDist.GetFloat() );
+    }
+
+    // Dodge: pushing the stick left/right sidesteps with an instant cut (e.g. out of a fireball's path).
+    const int dodgeRequest = pVRClientInfo->dodgeRequest;
+    if ( dodgeRequestSeen == -1 )
+    {
+        dodgeRequestSeen = dodgeRequest;
+    }
+    else if ( dodgeRequest != dodgeRequestSeen )
+    {
+        dodgeRequestSeen = dodgeRequest;
+        LocomotionStep( pVRClientInfo->dodgeDirection > 0 ? -90.0f : 90.0f, vr_dodgeDist.GetFloat() );
     }
 
     const int request = pVRClientInfo->teleportRequest;
@@ -17036,6 +17220,19 @@ void idPlayer::UpdateTeleportLocomotion()
     // aimValidForTeleport/teleportPoint still hold the result of last frame's aim
     if ( !aimValidForTeleport || AI_DEAD || gameLocal.inCinematic || warpMove || noclip || game->IsPDAOpen() )
     {
+        return;
+    }
+
+    if ( teleportToLadder )
+    {
+        // a short black screen, then we're at the other end of the ladder
+        playerView.Fade( colorBlack, 0 );
+        playerView.Fade( idVec4( 0.0f, 0.0f, 0.0f, 0.0f ), Max( 400, vr_teleportFadeTime.GetInteger() ) );
+        noclip = true; // Teleport() would telefrag anything standing there
+        Teleport( teleportPoint, viewAngles, NULL );
+        noclip = false;
+        aimValidForTeleport = false;
+        teleportToLadder = false;
         return;
     }
 
@@ -17186,16 +17383,314 @@ bool idPlayer::FindLocomotionTeleportTarget( const idVec3& aimEnd, idVec3& stand
 
 /*
 ====================
-idPlayer::LocomotionStepBack
+idPlayer::FindLadderDestination
 
-Teleport locomotion: hop vr_stepBackDist units backwards (away from where the head faces) with an
-instant cut. Walls stop it short; it follows stairs up or down a step or two, but never steps off a
-ledge.
+Teleport locomotion: the beam hit a ladder at `hit` (surface normal `hitNormal`). Find how far the
+ladder goes up and down, then where to stand at its far end: at the top (stepped off over it, or
+onto a floor on the climbing side) when we're in its lower half, otherwise at the bottom. Going up
+needs a walkable route to the foot of the ladder (or to be close to it); going down needs to be at
+its top.
 ====================
 */
-void idPlayer::LocomotionStepBack()
+bool idPlayer::FindLadderDestination( const idVec3& hit, const idVec3& hitNormal, idVec3& dest )
 {
-    const float dist = vr_stepBackDist.GetFloat();
+    static idVec3 lastHit = vec3_zero;
+    static idVec3 lastOrigin = vec3_zero;
+    static idVec3 lastResult = vec3_zero;
+    static bool lastValid = false;
+    static int lastTime = 0;
+
+    const idVec3 origin = physicsObj.GetOrigin();
+    if ( ( hit - lastHit ).LengthSqr() < 2.0f * 2.0f && ( origin - lastOrigin ).LengthSqr() < 1.0f &&
+         gameLocal.time >= lastTime && gameLocal.time - lastTime < 250 )
+    {
+        dest = lastResult;
+        return lastValid;
+    }
+    lastHit = hit;
+    lastOrigin = origin;
+    lastTime = gameLocal.time;
+    lastValid = false;
+
+    idClipModel* clip = physicsObj.GetClipModel();
+    idVec3 n( hitNormal.x, hitNormal.y, 0.0f );
+    if ( !clip || n.Normalize() < 0.5f )
+    {
+        return false; // not the ladder's face (e.g. its top)
+    }
+    const int mask = MASK_SOLID | CONTENTS_PLAYERCLIP;
+    const float step = pm_stepsize.GetFloat();
+
+    // is there ladder surface at height z, just behind a point in front of the face?
+    auto ladderAt = [&]( float z ) -> bool
+    {
+        const idVec3 a = idVec3( hit.x, hit.y, z ) + n * 6.0f;
+        trace_t tr;
+        if ( !gameLocal.clip.TracePoint( tr, a, a - n * 12.0f, mask, this ) || tr.fraction <= 0.0f )
+        {
+            return false;
+        }
+        return tr.c.material && ( tr.c.material->GetSurfaceFlags() & SURF_LADDER );
+    };
+
+    const float probe = 8.0f;
+    const float maxLen = 1024.0f;
+    float topZ = hit.z;
+    while ( topZ - hit.z < maxLen && ladderAt( topZ + probe ) )
+    {
+        topZ += probe;
+    }
+    float botZ = hit.z;
+    while ( hit.z - botZ < maxLen && ladderAt( botZ - probe ) )
+    {
+        botZ -= probe;
+    }
+    if ( topZ - botZ < 2.0f * step )
+    {
+        return false; // too short to bother with
+    }
+
+    const float horizDist = ( hit.ToVec2() - origin.ToVec2() ).Length();
+    const bool goingUp = origin.z < ( topZ + botZ ) * 0.5f;
+    const idVec3 front = idVec3( hit.x, hit.y, 0.0f ) + n * 20.0f; // climbing position, z filled in below
+
+    if ( goingUp )
+    {
+        // we must be able to get to the foot of the ladder
+        if ( horizDist > 128.0f )
+        {
+            idVec3 foot, betterPos;
+            if ( !DropToTeleportStandPoint( front.x, front.y, botZ + step, botZ - 48.0f, foot ) || !CanReachPosition( foot, betterPos ) )
+            {
+                return false;
+            }
+        }
+
+        // step off over the top of the ladder first, then onto a floor on the climbing side
+        static const float sides[2] = { -1.0f, 1.0f };
+        static const float dists[3] = { 24.0f, 36.0f, 48.0f };
+        for ( int si = 0; si < 2; si++ )
+        {
+            for ( int di = 0; di < 3; di++ )
+            {
+                const idVec3 xy = idVec3( hit.x, hit.y, 0.0f ) + n * ( sides[si] * dists[di] );
+                idVec3 stand;
+                if ( !DropToTeleportStandPoint( xy.x, xy.y, topZ + step, topZ - 32.0f, stand ) || stand.z < topZ - 40.0f )
+                {
+                    continue;
+                }
+                // the player's box must be able to get from the top of the climb to there
+                float passZ = Max( topZ + probe, stand.z ) + 2.0f;
+                idVec3 a( front.x, front.y, passZ );
+                if ( gameLocal.clip.Contents( a, clip, clip->GetAxis(), mask, this ) )
+                {
+                    a.z += step;
+                    passZ += step;
+                    if ( gameLocal.clip.Contents( a, clip, clip->GetAxis(), mask, this ) )
+                    {
+                        continue;
+                    }
+                }
+                const idVec3 b( stand.x, stand.y, passZ );
+                trace_t tr;
+                gameLocal.clip.Translation( tr, a, b, clip, clip->GetAxis(), mask, this );
+                if ( tr.fraction < 1.0f )
+                {
+                    continue;
+                }
+                gameLocal.clip.Translation( tr, b, stand + idVec3( 0, 0, 1 ), clip, clip->GetAxis(), mask, this );
+                if ( tr.fraction < 1.0f )
+                {
+                    continue;
+                }
+                dest = lastResult = stand;
+                lastValid = true;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // going down: we must be up at the top, near the ladder
+    if ( horizDist > 160.0f || idMath::Fabs( origin.z - topZ ) > 64.0f )
+    {
+        return false;
+    }
+    static const float sides[2] = { 1.0f, -1.0f };
+    static const float dists[3] = { 20.0f, 28.0f, 36.0f };
+    for ( int si = 0; si < 2; si++ )
+    {
+        for ( int di = 0; di < 3; di++ )
+        {
+            const idVec3 xy = idVec3( hit.x, hit.y, 0.0f ) + n * ( sides[si] * dists[di] );
+            idVec3 stand;
+            if ( !DropToTeleportStandPoint( xy.x, xy.y, botZ + step, botZ - 64.0f, stand ) ||
+                 stand.z > botZ + 24.0f || stand.z < botZ - 64.0f )
+            {
+                continue;
+            }
+            // the climbing side has an open shaft down to the bottom; the other side has the upper floor in the way
+            trace_t tr;
+            if ( gameLocal.clip.TracePoint( tr, idVec3( xy.x, xy.y, topZ + step ), stand + idVec3( 0, 0, 40 ), mask, this ) )
+            {
+                continue;
+            }
+            dest = lastResult = stand;
+            lastValid = true;
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
+====================
+LocomotionFlatPadAxis
+
+The telepad joint axis for a flat floor, facing along the beam (same maths as UpdateTeleportAim
+uses for a beam hit).
+====================
+*/
+idMat3 idPlayer::LocomotionFlatPadAxis( const idMat3& beamAxis, const idMat3& forward )
+{
+    idAngles surfaceAngle = idVec3( 0, 0, 1 ).ToAngles().Normalize180();
+    idAngles muzzleAngle = beamAxis.ToAngles().Normalize180();
+    muzzleAngle.roll = 0;
+    surfaceAngle.pitch *= -1;
+    surfaceAngle.yaw += 180;
+    surfaceAngle.Normalize180();
+    idAngles diffAngle = idAngles( 0, 0, muzzleAngle.yaw - surfaceAngle.yaw ).Normalize180();
+    float rollDiff = diffAngle.roll * 1 / ( 90 / surfaceAngle.pitch );
+    surfaceAngle.roll = muzzleAngle.roll - rollDiff;
+    surfaceAngle.Normalize180();
+    const idMat3 correct = idAngles( -90.0f, 0.0f, 90.0f ).ToMat3();
+    return correct * ( surfaceAngle.ToMat3() * forward.Inverse() );
+}
+
+/*
+====================
+idPlayer::FindGrazedStep
+
+Teleport locomotion, open-riser stairs. Walks back along the beam's path from where it ended. Once
+the beam is found to have passed underneath something (a tread above it), the first spot further
+back where the beam skimmed just over a walkable surface higher than where it landed is the step
+it slipped past; return a reachable place to stand there. Going down stairs, or onto a lower floor
+past a ledge, the beam is never underneath anything, so this never triggers.
+====================
+*/
+bool idPlayer::FindGrazedStep( const idVec3* pts, int numPts, idVec3& standPoint )
+{
+    if ( numPts < 2 )
+    {
+        return false;
+    }
+
+    // The reachability test does AAS routing, so reuse the answer while the aim is steady.
+    static idVec3 lastEnd = vec3_zero;
+    static idVec3 lastOrigin = vec3_zero;
+    static idVec3 lastResult = vec3_zero;
+    static bool lastValid = false;
+    static int lastTime = 0;
+
+    const idVec3& end = pts[numPts - 1];
+    const idVec3 origin = physicsObj.GetOrigin();
+    if ( ( end - lastEnd ).LengthSqr() < 2.0f * 2.0f && ( origin - lastOrigin ).LengthSqr() < 1.0f &&
+         gameLocal.time >= lastTime && gameLocal.time - lastTime < 250 )
+    {
+        standPoint = lastResult;
+        return lastValid;
+    }
+    lastEnd = end;
+    lastOrigin = origin;
+    lastTime = gameLocal.time;
+    lastValid = false;
+
+    const float spacing = 6.0f;      // beam path length between samples
+    const float maxPath = 480.0f;    // how far back along the beam to look
+    const float coverHeight = 24.0f; // something this close above the beam = it went under the stairs
+    const float grazeHeight = 12.0f; // the beam this close above a floor = it skimmed a step
+    const float step = pm_stepsize.GetFloat();
+    const int mask = MASK_SOLID | CONTENTS_PLAYERCLIP;
+    const idBounds grazeBounds( idVec3( -2.0f, -2.0f, -2.0f ), idVec3( 2.0f, 2.0f, 2.0f ) );
+    const int maxReachChecks = 3;
+
+    bool covered = false;
+    int reachChecks = 0;
+    float travelled = 0.0f;
+    float carry = spacing; // skip the end point itself (it's on the surface the beam hit)
+    idVec3 lastTried = vec3_zero;
+    bool triedAny = false;
+
+    for ( int seg = numPts - 1; seg > 0 && travelled < maxPath && reachChecks < maxReachChecks; seg-- )
+    {
+        const idVec3 a = pts[seg];
+        const idVec3 b = pts[seg - 1];
+        const float segLen = ( b - a ).Length();
+        if ( segLen < 0.01f )
+        {
+            continue;
+        }
+        float d = carry;
+        for ( ; d <= segLen && travelled + d < maxPath; d += spacing )
+        {
+            const idVec3 p = a + ( b - a ) * ( d / segLen );
+            trace_t tr;
+
+            if ( !covered )
+            {
+                if ( gameLocal.clip.TracePoint( tr, p, p + idVec3( 0, 0, coverHeight ), mask, this ) && tr.fraction > 0.0f )
+                {
+                    covered = true;
+                }
+                continue;
+            }
+
+            if ( !gameLocal.clip.TraceBounds( tr, p, p - idVec3( 0, 0, grazeHeight ), grazeBounds, mask, this ) ||
+                 tr.fraction <= 0.0f || tr.c.normal.z < 0.7f || tr.endpos.z < end.z + step )
+            {
+                continue;
+            }
+            if ( triedAny && ( tr.endpos - lastTried ).LengthSqr() < 12.0f * 12.0f )
+            {
+                continue; // same step as the last try
+            }
+            idVec3 candidate;
+            if ( !DropToTeleportStandPoint( tr.endpos.x, tr.endpos.y, tr.endpos.z, tr.endpos.z, candidate ) )
+            {
+                continue; // no room to stand (e.g. a tread under the next tread)
+            }
+            triedAny = true;
+            lastTried = tr.endpos;
+            reachChecks++;
+            idVec3 betterPos;
+            if ( CanReachPosition( candidate, betterPos ) )
+            {
+                standPoint = lastResult = candidate;
+                lastValid = true;
+                return true;
+            }
+            if ( reachChecks >= maxReachChecks )
+            {
+                break;
+            }
+        }
+        carry = d - segLen;
+        travelled += segLen;
+    }
+    return false;
+}
+
+/*
+====================
+idPlayer::LocomotionStep
+
+Teleport locomotion: hop `dist` units in a direction relative to where the head faces (yawOffset
+degrees: 180 = back, 90 = left, -90 = right) with an instant cut. Used for step back and dodge.
+Walls stop it short; it follows stairs up or down a step or two, but never steps off a ledge.
+====================
+*/
+void idPlayer::LocomotionStep( float yawOffset, float dist )
+{
     if ( dist <= 0.0f || AI_DEAD || gameLocal.inCinematic || warpMove || noclip || game->IsPDAOpen() )
     {
         return;
@@ -17207,7 +17702,7 @@ void idPlayer::LocomotionStepBack()
     }
 
     const idVec3 origin = physicsObj.GetOrigin();
-    const idVec3 back = -idAngles( 0.0f, commonVr->lastHMDViewAxis.ToAngles().yaw, 0.0f ).ToForward();
+    const idVec3 back = idAngles( 0.0f, commonVr->lastHMDViewAxis.ToAngles().yaw + yawOffset, 0.0f ).ToForward(); // direction of the step
     const float step = pm_stepsize.GetFloat();
 
     // slide the player's box backwards at step height, so walls and railings stop it short

@@ -271,13 +271,29 @@ void Doom3Quest_Vibrate(int channel, float low, float high)
 }
 
 void Doom3Quest_processHaptics() {//Handle haptics
+    //Weapon wheel: a short click on the weapon hand each time the highlighted weapon changes
+    static int lastWheelTick = 0;
+    static int wheelTickFrames = 0;
+    int wheelChannel = Android_GetCVarInteger("vr_weaponHand") == 0 ? 1 : 0; // INVR channel: 0 = left
+    if (pVRClientInfo->weaponWheelTick != lastWheelTick) {
+        lastWheelTick = pVRClientInfo->weaponWheelTick;
+        INVR_Vibrate(0.03f, wheelChannel, 0.6f);
+        wheelTickFrames = 3;
+    }
+
     float beat;
     for (int h = 0; h < 2; ++h) {
+        if (wheelTickFrames > 0 && (1 - h) == wheelChannel) {
+            continue; // let the click play out instead of being stopped below
+        }
         beat = fabs( vibration_channel_intensity[h][0] - vibration_channel_intensity[h][1] ) / 65535;
         if(beat > 0.0f)
             INVR_Vibrate(10, 1 - h, beat);
         else
             INVR_Vibrate(0, 1 - h, 0);
+    }
+    if (wheelTickFrames > 0) {
+        wheelTickFrames--;
     }
 }
 

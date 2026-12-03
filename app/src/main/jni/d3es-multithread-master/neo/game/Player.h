@@ -501,6 +501,8 @@ public:
     bool					aimValidForTeleport;
     int						teleportRequestSeen; // last pVRClientInfo->teleportRequest handled (-1 = not yet synced)
     int						stepBackRequestSeen; // last pVRClientInfo->stepBackRequest handled (-1 = not yet synced)
+    int						dodgeRequestSeen;    // last pVRClientInfo->dodgeRequest handled (-1 = not yet synced)
+    bool					teleportToLadder;    // the current teleport aim is onto a ladder: teleportPoint is its other end
 
     //GB
     bool					velocityPunched;
@@ -574,6 +576,7 @@ public:
     idEntityPtr<idWeapon>   flashlight;
 
 	idUserInterface *		hud;				// MP: is NULL if not local player
+	idUserInterface *		vrOverlay;			// guis/vr_overlay.gui, drawn over the HUD; never saved
 	idUserInterface *		objectiveSystem;
 	bool					objectiveSystemOpen;
 	int						objectiveSystemOpenTime;
@@ -809,7 +812,10 @@ public:
     void					UpdateTeleportLocomotion();
     bool					DropToTeleportStandPoint( float x, float y, float hiZ, float loZ, idVec3& standPoint );
     bool					FindLocomotionTeleportTarget( const idVec3& aimEnd, idVec3& standPoint );
-    void					LocomotionStepBack();
+    bool					FindGrazedStep( const idVec3* pts, int numPts, idVec3& standPoint );
+    bool					FindLadderDestination( const idVec3& hit, const idVec3& hitNormal, idVec3& dest );
+    idMat3					LocomotionFlatPadAxis( const idMat3& beamAxis, const idMat3& forward );
+    void					LocomotionStep( float yawOffset, float dist );
     bool					TeleportPathHasGround( const idVec3& pos, float minZ );
 
     virtual void            SetupFlashlightHolster();
@@ -830,6 +836,9 @@ public:
     void					CalculateRightHand();
 
 	void					DrawHUD( idUserInterface *hud );
+	bool					DrawHUDMain( idUserInterface *hud );
+	void					LoadVROverlay();
+	void					DrawVROverlay( bool hudDrawn );
 	void					DrawWeaponWheel( idUserInterface *hud );
 
 	bool					IsWeaponReady( int weapon );

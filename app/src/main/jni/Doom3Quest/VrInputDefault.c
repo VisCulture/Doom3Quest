@@ -52,6 +52,7 @@ void Doom3Quest_HapticEvent(const char* event, int position, int flags, int inte
 //  push forward      -> aiming (game shows the arc)
 //  release to centre -> teleport request (game teleports if the target is valid)
 //  pull back         -> while aiming: cancel; otherwise: step back (instant cut)
+//  push left/right   -> dodge sideways (instant cut)
 //  either way nothing more happens until the stick returns to centre
 typedef enum { TELEPORT_IDLE, TELEPORT_AIMING, TELEPORT_CANCELLED } teleportStickState_t;
 static teleportStickState_t teleportStickState = TELEPORT_IDLE;
@@ -71,11 +72,15 @@ static void updateTeleportStick(XrVector2f stick)
     float dist = length(stick.x, stick.y);
     switch (teleportStickState) {
         case TELEPORT_IDLE:
-            if (stick.y > 0.7f) {
+            if (stick.y > 0.7f && fabs(stick.x) < 0.6f) {
                 teleportStickState = TELEPORT_AIMING;
-            } else if (stick.y < -0.7f) {
+            } else if (stick.y < -0.7f && fabs(stick.x) < 0.6f) {
                 pVRClientInfo->stepBackRequest++;
                 teleportStickState = TELEPORT_CANCELLED; // one step per pull: wait for the stick to recentre
+            } else if (fabs(stick.x) > 0.7f && fabs(stick.y) < 0.6f) {
+                pVRClientInfo->dodgeDirection = stick.x > 0 ? 1 : -1;
+                pVRClientInfo->dodgeRequest++;
+                teleportStickState = TELEPORT_CANCELLED; // one dodge per push: wait for the stick to recentre
             }
             break;
         case TELEPORT_AIMING:
@@ -354,7 +359,7 @@ void HandleInput_Default(int controlscheme, int switchsticks)
                 if (((offhandButtonsNew & offButton2) !=
                      (offhandButtonsOld & offButton2)) &&
                     (offhandButtonsNew & offButton2)) {
-                    Android_SetImpulse(UB_IMPULSE16); //flashlight
+                    Android_SetImpulse(UB_IMPULSE14); //next weapon (cycles through the weapons we have)
                 }
             }
 
@@ -374,9 +379,11 @@ void HandleInput_Default(int controlscheme, int switchsticks)
 
             pVRClientInfo->weapon_stabilised = stabilised;
 
-            //We need to record if we have started firing primary so that releasing trigger will stop definitely firing, if user has pushed grip
-            //in meantime, then it wouldn't stop the gun firing and it would get stuck
-            handleTrackedControllerButton_AsButton(offhandButtonsNew, offhandButtonsOld, false, ovrButton_Trigger, UB_SPEED);
+            //Off-hand (teleport hand) trigger: toggle the flashlight (this used to be "run")
+            if (((offhandButtonsNew & ovrButton_Trigger) != (offhandButtonsOld & ovrButton_Trigger)) &&
+                (offhandButtonsNew & ovrButton_Trigger)) {
+                Android_SetImpulse(UB_IMPULSE16);
+            }
 
             int vr_turn_mode = Android_GetCVarInteger("vr_turnmode");
             float vr_turn_angle = Android_GetCVarInteger("vr_turnangle");

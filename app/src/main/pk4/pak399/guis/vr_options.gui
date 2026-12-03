@@ -2091,6 +2091,7 @@
 					forecolor   0.6, 0.8, 0.8, 1
 				}
 			}
+
 		}
 
 		windowDef vr_advanced_settings {
@@ -2460,7 +2461,7 @@
 			}
 			windowDef vr_help_line4 {
 				rect		0, 74, 510, 16
-				text		"Left stick back: step back"
+				text		"Left stick back: step back        Left stick left / right: dodge sideways"
 				textscale	0.17
 				forecolor	0.6, 0.8, 0.8, 1
 				noevents	1
@@ -2516,7 +2517,7 @@
 			}
 			windowDef vr_help_line12 {
 				rect		0, 218, 510, 16
-				text		"Grip hold: weapon wheel - tilt right stick or point hand, let go to pick"
+				text		"Grip hold: weapon wheel - spin right stick round or point hand, let go to pick"
 				textscale	0.17
 				forecolor	0.6, 0.8, 0.8, 1
 				noevents	1
@@ -2537,14 +2538,14 @@
 			}
 			windowDef vr_help_line15 {
 				rect		0, 274, 510, 16
-				text		"Trigger: run        Grip: steady two-handed weapon"
+				text		"Trigger: flashlight        Grip: steady two-handed weapon"
 				textscale	0.17
 				forecolor	0.6, 0.8, 0.8, 1
 				noevents	1
 			}
 			windowDef vr_help_line16 {
 				rect		0, 290, 510, 16
-				text		"X: PDA        Y: flashlight        Menu: pause"
+				text		"X: PDA        Y: next weapon        Menu: pause"
 				textscale	0.17
 				forecolor	0.6, 0.8, 0.8, 1
 				noevents	1
@@ -2559,6 +2560,13 @@
 			windowDef vr_help_line18 {
 				rect		0, 322, 510, 16
 				text		"Right grip + left stick click: recenter body"
+				textscale	0.17
+				forecolor	0.6, 0.8, 0.8, 1
+				noevents	1
+			}
+			windowDef vr_help_line19 {
+				rect		0, 340, 510, 16
+				text		"Teleport onto a ladder: climb to the top (or down to the bottom)"
 				textscale	0.17
 				forecolor	0.6, 0.8, 0.8, 1
 				noevents	1

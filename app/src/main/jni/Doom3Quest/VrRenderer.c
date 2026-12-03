@@ -12,6 +12,7 @@ XrView* projections;
 bool initialized = false;
 bool stageBoundsDirty = true;
 static bool menuYawNeedsUpdate = true;
+static volatile bool headOrientationTracked = false; // the runtime is really tracking the head (not a default pose)
 bool stageSupported = false;
 int vrConfig[VR_CONFIG_MAX] = {};
 float vrConfigFloat[VR_CONFIG_FLOAT_MAX] = {};
@@ -307,6 +308,7 @@ bool VR_PollInput( engine_t* engine ) {
 			projectionCapacityInput,
 			&projectionCountOutput,
 			projections));
+	headOrientationTracked = (viewState.viewStateFlags & XR_VIEW_STATE_ORIENTATION_TRACKED_BIT) != 0;
 
 	// Update controllers
 	IN_VRInputFrame(engine);
@@ -469,15 +471,34 @@ void VR_FinishFrame( engine_t* engine ) {
 		layerUnion[layerCount++].Projection = projection_layer;
 	} else if ((vrMode == VR_MODE_MONO_SCREEN) || (vrMode == VR_MODE_STEREO_SCREEN)) {
 
-		if (menuYawNeedsUpdate) {
-			// Guard against uninitialized pose (first frame before xrLocateViews)
-			float qLenSq = pose[0].orientation.x * pose[0].orientation.x
-			              + pose[0].orientation.y * pose[0].orientation.y
-			              + pose[0].orientation.z * pose[0].orientation.z
-			              + pose[0].orientation.w * pose[0].orientation.w;
-			if (qLenSq > 0.5f) {
-				VR_SetConfigFloat(VR_CONFIG_MENU_YAW, XrQuaternionf_ToEulerAngles(pose[0].orientation).y);
+		// Place the menu screen in front of the head. Only trust the head pose once the runtime is
+		// actually tracking it: at startup it reports a default pose, which faced the play area's
+		// forward instead of the player and put the menu off to the side.
+		static int lookingAwayFrames = 0;
+		float qLenSq = pose[0].orientation.x * pose[0].orientation.x
+		              + pose[0].orientation.y * pose[0].orientation.y
+		              + pose[0].orientation.z * pose[0].orientation.z
+		              + pose[0].orientation.w * pose[0].orientation.w;
+		if (headOrientationTracked && qLenSq > 0.5f) {
+			float headYaw = XrQuaternionf_ToEulerAngles(pose[0].orientation).y;
+			if (menuYawNeedsUpdate) {
+				VR_SetConfigFloat(VR_CONFIG_MENU_YAW, headYaw);
 				menuYawNeedsUpdate = false;
+				lookingAwayFrames = 0;
+			} else {
+				// If the player looks well away from the screen for a moment (turned round, or the
+				// screen was placed wrongly), bring it back in front of them with a cut.
+				float d = headYaw - VR_GetConfigFloat(VR_CONFIG_MENU_YAW);
+				while (d > 180.0f) d -= 360.0f;
+				while (d < -180.0f) d += 360.0f;
+				if (fabs(d) > 50.0f) {
+					if (++lookingAwayFrames > 50) { // ~0.7s at 72Hz
+						VR_SetConfigFloat(VR_CONFIG_MENU_YAW, headYaw);
+						lookingAwayFrames = 0;
+					}
+				} else {
+					lookingAwayFrames = 0;
+				}
 			}
 		}
 

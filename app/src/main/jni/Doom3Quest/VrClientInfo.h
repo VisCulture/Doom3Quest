@@ -81,6 +81,9 @@ typedef struct {
     int teleportRequest;     // incremented each time the stick is released to teleport
     int stepBackRequest;     // incremented each time the stick is pulled back (while not aiming)
     float weaponWheelStick[2]; // turning stick x/y while the weapon wheel is open (0,0 = centred)
+    int weaponWheelTick;       // incremented by the game each time the wheel's selection changes (buzz)
+    int dodgeRequest;          // incremented each time the teleport stick is pushed left/right
+    int dodgeDirection;        // -1 = left, 1 = right (for the latest dodgeRequest)
 } vrClientInfo;
 
 extern vrClientInfo *pVRClientInfo;

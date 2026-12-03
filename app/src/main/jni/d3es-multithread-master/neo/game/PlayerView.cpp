@@ -855,7 +855,7 @@ void idPlayerView::RenderPlayerView( idUserInterface *hud ) {
 		view->forceMono = true;
 		if (player->GetInfluenceMaterial() || player->GetInfluenceEntity()) {
             InfluenceVision( hud, view );
-        } else if (gameLocal.slow.time < dvFinishTime) {
+        } else if (gameLocal.slow.time < dvFinishTime && !game->isVR) { // VR comfort: no double vision when hit
             DoubleVision( hud, view, dvFinishTime - gameLocal.slow.time );
         } else if (player->PowerUpActive(BERSERK)) {
             BerserkVision( hud, view );

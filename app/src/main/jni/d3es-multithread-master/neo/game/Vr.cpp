@@ -176,6 +176,7 @@ idCVar vr_teleportMaxTravel( "vr_teleportMaxTravel", "950", CVAR_INTEGER | CVAR_
 idCVar vr_teleportThroughDoors( "vr_teleportThroughDoors", "0", CVAR_BOOL | CVAR_ARCHIVE, "Player can teleport somewhere visible even if the path to get there takes them through closed (but not locked) doors." );
 idCVar vr_movementMode( "vr_movementMode", "1", CVAR_INTEGER | CVAR_ARCHIVE, "Locomotion. 0 = smooth thumbstick movement, 1 = teleport (push off-hand stick forward to aim, release to teleport, pull back to cancel)", 0, 1 );
 idCVar vr_stepBackDist( "vr_stepBackDist", "32", CVAR_FLOAT | CVAR_ARCHIVE, "Teleport locomotion: distance (game units, ~inches) to step back when the off-hand stick is pulled back. 0 = disabled", 0, 128 );
+idCVar vr_dodgeDist( "vr_dodgeDist", "72", CVAR_FLOAT | CVAR_ARCHIVE, "Teleport locomotion: distance (game units, ~inches) to sidestep when the teleport stick is pushed left/right. 0 = disabled", 0, 200 );
 idCVar vr_teleportFadeTime( "vr_teleportFadeTime", "150", CVAR_INTEGER | CVAR_ARCHIVE, "Teleport blink: milliseconds to fade back in from black after teleporting. 0 = no fade", 0, 1000 );
 
 //GB Check these

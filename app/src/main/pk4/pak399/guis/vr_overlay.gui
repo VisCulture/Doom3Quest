@@ -1,0 +1,22 @@
+// VR overlay, drawn on top of the HUD by idPlayer::DrawVROverlay (also when the HUD itself isn't
+// drawn, e.g. before the player has a weapon). It is deliberately NOT part of hud.gui: the HUD's
+// window tree is stored in savegames, so adding windows to hud.gui breaks loading older saves.
+// This GUI is never saved, so it can change freely.
+windowDef Desktop {
+	rect	0, 0, 640, 480
+	backcolor	0, 0, 0, 0
+	visible	1
+	nocursor	1
+
+	// Name of the highlighted weapon, in the middle of the weapon wheel (see guis/vr_weapon_wheel.gui)
+	windowDef WeaponWheelName {
+		rect		250, 72, 140, 16
+		text		"gui::weapon_wheel_name"
+		textscale	0.22
+		textalign	1
+		forecolor	1, 1, 1, 1
+		visible		("gui::weapon_wheel" == 1)
+		noevents	1
+	}
+
+}
